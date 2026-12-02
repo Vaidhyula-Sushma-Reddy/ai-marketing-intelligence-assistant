@@ -233,11 +233,44 @@ async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float 
                     "Could not crawl %s: %s", current_url, repr(error)
                 )
 
-    # Also incomplete if the overall time ran out while links were still
-    # unchecked (even if nothing was left in the queue).
-    if loop.time() >= deadline and any(
-        link["reason"] == TIME_LIMIT_REASON for link in all_unverified
-    ):
+        # If time ran out during the crawl, links unchecked at that point
+        # were never queued, so pages may be missing: incomplete, whatever
+        # the retry pass below finds.
+        if loop.time() >= deadline:
+            stopped_early = True
+
+        # Second pass. A page's link checks are capped at a share of the
+        # budget, so on a slow network a big homepage can leave many links
+        # unchecked even though the whole audit finishes early (seen on
+        # basecamp.com: 27 links). Retry them with the time that is left.
+        # Links already checked from a later page come straight from the
+        # cache, so nothing is reported as "not checked" when it was.
+        retry = {}
+
+        for link in all_unverified:
+            if link["reason"] == TIME_LIMIT_REASON:
+                retry.setdefault(link["source_page"], []).append(link["url"])
+
+        if retry:
+            all_unverified = [
+                link for link in all_unverified
+                if link["reason"] != TIME_LIMIT_REASON
+            ]
+
+            for source_page, links in retry.items():
+                second = await check_internal_links(
+                    links,
+                    source_page,
+                    client=client,
+                    cache=link_cache,
+                    semaphore=semaphore,
+                    deadline=deadline
+                )
+                all_broken_links.extend(second["broken_links"])
+                all_unverified.extend(second["unverified_links"])
+
+    # Also incomplete if links are still unchecked after the retry pass.
+    if any(link["reason"] == TIME_LIMIT_REASON for link in all_unverified):
         stopped_early = True
 
     return {

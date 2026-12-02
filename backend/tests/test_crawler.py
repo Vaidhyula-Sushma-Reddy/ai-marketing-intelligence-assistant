@@ -178,5 +178,26 @@ def test_one_page_with_many_slow_links_does_not_use_the_whole_budget(monkeypatch
     result = asyncio.run(crawl_website(BASE + "/", time_budget=2))
 
     assert page_urls(result) == [BASE + "/", BASE + "/about"]
+    # Still unchecked after the retry pass: the audit ran out of time.
     assert len(result["unverified_links"]) == 3
-    assert result["stopped_early"] is False      # every page was audited in time
+    assert result["stopped_early"] is True
+
+
+def test_links_skipped_by_a_page_time_share_are_retried_with_time_left(monkeypatch):
+    # Seen on basecamp.com through a slow proxy: the homepage's link-check
+    # share ran out and 27 links were reported "not checked", although the
+    # whole audit finished well inside its time budget.
+    monkeypatch.setattr(site_crawler, "PAGE_LINK_CHECK_MIN_SECONDS", 0.1)
+    site = FakeSite({
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/slow-but-fine">s</a>')),
+        "/slow-but-fine": ("slow", 1.0),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    # Page share = 25% of 3 s = 0.75 s: too short for the 1 s link.
+    result = asyncio.run(crawl_website(BASE + "/", time_budget=3))
+
+    assert result["unverified_links"] == []
+    assert result["broken_links"] == []
+    assert result["stopped_early"] is False

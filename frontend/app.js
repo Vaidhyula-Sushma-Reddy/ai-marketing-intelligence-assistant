@@ -69,9 +69,9 @@ document.addEventListener("DOMContentLoaded", () => {
             <p>Pages crawled: ${escapeHtml(pagesCount)}</p>
 
             ${stoppedEarly
-                ? `<p class="warning">The audit reached its ${escapeHtml(timeBudget)}-second time limit,
-                   so it covers only the pages below. Links it had no time to check are listed under
-                   "Links that could not be checked".</p>`
+                ? `<p class="warning">The audit reached its ${escapeHtml(timeBudget)}-second time limit
+                   before finishing. It covers only the pages below, and links it had no time to
+                   check are listed under "Links that could not be checked".</p>`
                 : ""}
 
             ${duplicatesSkipped > 0
