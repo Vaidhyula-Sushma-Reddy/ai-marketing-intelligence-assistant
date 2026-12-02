@@ -204,6 +204,22 @@ ai-marketing-intelligence-assistant/
 
 ## Installation and Setup
 
+### Quick start (one command, Linux / macOS)
+
+```bash
+git clone https://github.com/<your-username>/ai-marketing-intelligence-assistant.git
+cd ai-marketing-intelligence-assistant
+./run.sh          # sets everything up, asks for a Gemini key once, starts the app
+./run.sh test     # runs the automated tests
+```
+
+The first run asks for a Gemini API key (free at https://aistudio.google.com/apikey).
+Press Enter to skip: the app then uses a rule-based action list. The steps below do the
+same thing by hand.
+
+On Windows, follow the steps below, but activate the environment with
+`venv\Scripts\activate` and copy the example file with `copy .env.example .env`.
+
 ### 1. Clone the repository
 
 ```bash
