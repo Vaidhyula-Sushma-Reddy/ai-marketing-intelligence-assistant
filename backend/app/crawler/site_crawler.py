@@ -68,13 +68,25 @@ def canonical_key(page_url, canonical_href):
     return canonical
 
 
-async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float = 60.0):
+async def crawl_website(
+    start_url: str,
+    max_pages: int = 20,
+    time_budget: float = 60.0,
+    on_progress=None,
+):
     """
     Crawl up to max_pages pages, but stop starting new work after
     time_budget seconds and return what was found so far (with
     stopped_early=True). Before, a slow site hit the API's hard timeout
     and the user got an error and no results at all.
+
+    on_progress: optional async function, called with an event before each
+    page is fetched (used by the streaming endpoint to show live progress).
     """
+
+    async def report(event):
+        if on_progress is not None:
+            await on_progress(event)
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + time_budget
@@ -127,6 +139,13 @@ async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float 
 
             try:
                 logger.info("Crawling %s", current_url)
+
+                await report({
+                    "stage": "crawling",
+                    "url": current_url,
+                    "pages_done": len(pages),
+                    "max_pages": max_pages,
+                })
 
                 result = await fetch_page(current_url, client)
 
@@ -270,6 +289,12 @@ async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float 
                     link_cache.pop(link["url"], None)
 
         if retry:
+            await report({
+                "stage": "rechecking_links",
+                # Unique URLs: a footer link appears once per page.
+                "links": len({url for links in retry.values() for url in links}),
+            })
+
             all_unverified = [
                 link for link in all_unverified
                 if not should_retry(link)

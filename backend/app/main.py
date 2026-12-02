@@ -1,10 +1,12 @@
 import asyncio
+import json
 import logging
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 
@@ -102,22 +104,31 @@ async def fetch_website(request: AuditRequest):
         )
 
 
-# Complete SEO audit endpoint
-@app.post("/audit/crawl")
-async def crawl_website_api(request: AuditRequest):
+async def run_audit(url: str, progress=None):
+    """
+    The whole audit, shared by /audit/crawl (one JSON answer) and
+    /audit/stream (live progress, then the same JSON).
+    progress: optional async function called with progress events.
+    Raises HTTPException with the right status code on failure.
+    """
+
+    async def report(event):
+        if progress is not None:
+            await progress(event)
 
     try:
         # Step 0: Reject private/blocked addresses up front with a clear 400.
         # (Inside the crawler this error was swallowed per page and the user
         # got a misleading 502 "could not crawl".)
-        await asyncio.to_thread(validate_public_url, str(request.url))
+        await asyncio.to_thread(validate_public_url, url)
 
         # Step 1: Crawl website
         result = await asyncio.wait_for(
             crawl_website(
-                str(request.url),
+                url,
                 max_pages=20,
-                time_budget=60
+                time_budget=60,
+                on_progress=progress
             ),
             # Safety net only: the crawler itself stops after ~60 s and
             # returns partial results, so this should not normally fire.
@@ -135,6 +146,8 @@ async def crawl_website_api(request: AuditRequest):
             )
 
         # Step 3: Calculate SEO score
+        await report({"stage": "scoring"})
+
         score = calculate_seo_score(
             result["pages"],
             result["broken_links"]
@@ -151,6 +164,8 @@ async def crawl_website_api(request: AuditRequest):
         result["findings"] = findings
 
         # Step 5: LLM turns the findings into a short action list
+        await report({"stage": "writing_actions"})
+
         try:
             ai_result = await asyncio.wait_for(
                 generate_recommendations(findings),
@@ -195,6 +210,63 @@ async def crawl_website_api(request: AuditRequest):
             status_code=500,
             detail="SEO audit failed because of an unexpected error. Please try again."
         )
+
+
+# Complete SEO audit endpoint: one JSON answer when the audit is finished.
+@app.post("/audit/crawl")
+async def crawl_website_api(request: AuditRequest):
+    return await run_audit(str(request.url))
+
+
+# Same audit, streamed as Server-Sent Events, so the web page can show what
+# is happening during the 10-60 seconds an audit takes:
+#   event: progress  {"stage": "crawling", "url": ..., "pages_done": 4, "max_pages": 20}
+#   event: progress  {"stage": "rechecking_links" | "scoring" | "writing_actions", ...}
+#   event: result    the same JSON as /audit/crawl
+#   event: error     {"status": 502, "detail": "..."}
+# Only progress is streamed. The LLM's action list is sent inside the final
+# result, AFTER it has been validated against the crawler's findings.
+@app.post("/audit/stream")
+async def stream_audit_api(request: AuditRequest):
+    url = str(request.url)
+
+    # Blocked addresses get a normal 400 before any streaming starts.
+    try:
+        await asyncio.to_thread(validate_public_url, url)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+
+    queue = asyncio.Queue()
+
+    async def on_progress(event):
+        await queue.put(("progress", event))
+
+    async def audit_worker():
+        try:
+            await queue.put(("result", await run_audit(url, on_progress)))
+        except HTTPException as error:
+            await queue.put(("error", {"status": error.status_code, "detail": error.detail}))
+
+    async def events():
+        worker = asyncio.create_task(audit_worker())
+
+        try:
+            while True:
+                kind, data = await queue.get()
+                yield f"event: {kind}\ndata: {json.dumps(data)}\n\n"
+
+                if kind != "progress":
+                    break
+
+        finally:
+            # The browser closed the connection (or we finished): stop the audit.
+            worker.cancel()
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # Serve the web page from the same server: one command runs everything,

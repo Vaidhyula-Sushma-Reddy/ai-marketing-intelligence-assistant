@@ -71,3 +71,68 @@ def test_web_page_is_served():
 
     assert response.status_code == 200
     assert "AI Marketing Intelligence Assistant" in response.text
+
+
+def read_events(response_text):
+    """Parse Server-Sent Events text into a list of (event, data) pairs."""
+    import json
+
+    events = []
+    for block in response_text.strip().split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines())
+        events.append((lines["event"], json.loads(lines["data"])))
+    return events
+
+
+def test_stream_sends_progress_then_the_same_result(monkeypatch):
+    page = {
+        "url": "https://shop.example/",
+        "metadata": {
+            "title": {"status": "PASS", "reason": "OK"},
+            "meta_description": {"status": "PASS", "reason": "OK"},
+        },
+        "headings": {"status": "PASS", "reason": "OK"},
+        "images": {"total_images": 0, "missing_alt": 0, "alt_coverage_percentage": 100.0},
+        "indexability": {"noindex": False},
+    }
+
+    async def fake_crawl(url, max_pages, on_progress=None, **options):
+        await on_progress({"stage": "crawling", "url": url, "pages_done": 0, "max_pages": max_pages})
+        return {"pages": [page], "broken_links": [], "unverified_links": [], "errors": []}
+
+    monkeypatch.setattr(main, "validate_public_url", lambda url: None)
+    monkeypatch.setattr(main, "crawl_website", fake_crawl)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    with client.stream("POST", "/audit/stream", json={"url": "https://shop.example"}) as response:
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/event-stream")
+        events = read_events(response.read().decode())
+
+    kinds = [kind for kind, _ in events]
+    stages = [data["stage"] for kind, data in events if kind == "progress"]
+
+    assert kinds[-1] == "result"
+    assert stages == ["crawling", "scoring", "writing_actions"]
+    assert events[-1][1]["seo_score"]["overall_score"] == 100
+
+
+def test_stream_reports_crawl_failure_as_error_event(monkeypatch):
+    async def failing_crawl(url, max_pages, **options):
+        return {"pages": [], "broken_links": [], "unverified_links": [],
+                "errors": [{"error": "connection refused"}]}
+
+    monkeypatch.setattr(main, "validate_public_url", lambda url: None)
+    monkeypatch.setattr(main, "crawl_website", failing_crawl)
+
+    with client.stream("POST", "/audit/stream", json={"url": "https://shop.example"}) as response:
+        events = read_events(response.read().decode())
+
+    assert events[-1][0] == "error"
+    assert events[-1][1]["status"] == 502
+    assert "connection refused" in events[-1][1]["detail"]
+
+
+def test_stream_rejects_bad_input_before_streaming():
+    assert client.post("/audit/stream", json={"url": "not-a-url"}).status_code == 422
+    assert client.post("/audit/stream", json={"url": "http://127.0.0.1:8000/"}).status_code == 400

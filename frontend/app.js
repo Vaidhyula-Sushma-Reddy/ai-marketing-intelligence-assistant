@@ -2,9 +2,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Served by FastAPI at /ui/ -> call the API on the same origin.
     // Opened another way (e.g. VS Code Live Server) -> call the local API.
+    // Streaming version of /audit/crawl: live progress, then the same JSON.
     const API_URL = window.location.pathname.startsWith("/ui")
-        ? "/audit/crawl"
-        : "http://127.0.0.1:8000/audit/crawl";
+        ? "/audit/stream"
+        : "http://127.0.0.1:8000/audit/stream";
+
+    // Increased to cancel a typing animation that is still running.
+    let typingRun = 0;
 
     const form = document.getElementById("audit-form");
     const urlInput = document.getElementById("website-url");
@@ -42,6 +46,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // Clear previous results
     function clearResults() {
+
+        typingRun += 1;
 
         results.classList.add("hidden");
 
@@ -248,6 +254,117 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
 
+    function sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+
+    // Type the (already validated) action texts one after another, like a
+    // chat answer being written. textContent is used, so no HTML escaping
+    // is needed. Skipped for users who prefer reduced motion.
+    async function typeActions(texts) {
+
+        const run = ++typingRun;
+        const spans = recommendationsContainer.querySelectorAll(".action-text");
+        const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+        for (let i = 0; i < spans.length; i++) {
+
+            const text = texts[i] || "";
+
+            if (reduceMotion) {
+                spans[i].textContent = text;
+                continue;
+            }
+
+            spans[i].classList.add("typing");
+
+            for (let shown = 2; shown < text.length; shown += 2) {
+                if (run !== typingRun) return;   // a new audit started
+                spans[i].textContent = text.slice(0, shown);
+                await sleep(15);
+            }
+
+            spans[i].textContent = text;
+            spans[i].classList.remove("typing");
+        }
+    }
+
+
+    // Live progress while the audit runs (events from /audit/stream).
+    function displayProgress(event) {
+
+        let text;
+        let done = null;
+        let total = null;
+
+        if (event.stage === "crawling") {
+            done = event.pages_done;
+            total = event.max_pages;
+            text = `Auditing page ${done + 1} of up to ${total}: ${escapeHtml(event.url)}`;
+        } else if (event.stage === "rechecking_links") {
+            text = `Re-checking ${escapeHtml(event.links)} links that did not answer the first time...`;
+        } else if (event.stage === "scoring") {
+            text = "Calculating the SEO score...";
+        } else if (event.stage === "writing_actions") {
+            text = "Writing this week's action list...";
+        } else {
+            return;
+        }
+
+        scoreContainer.innerHTML = `
+            <div class="progress-box">
+                <p><span class="spinner"></span> ${text}</p>
+                ${total
+                    ? `<progress max="${escapeHtml(total)}" value="${escapeHtml(done)}"></progress>`
+                    : `<progress></progress>`}
+            </div>
+        `;
+    }
+
+
+    // Read the Server-Sent Events stream; returns the final audit JSON.
+    async function readAuditStream(response) {
+
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+
+            const { value, done } = await reader.read();
+
+            if (done) {
+                throw new Error("The connection closed before the audit finished.");
+            }
+
+            buffer += decoder.decode(value, { stream: true });
+
+            // Events are separated by a blank line.
+            let end;
+            while ((end = buffer.indexOf("\n\n")) !== -1) {
+
+                const block = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+
+                let kind = "message";
+                let data = "";
+
+                block.split("\n").forEach(line => {
+                    if (line.startsWith("event: ")) kind = line.slice(7);
+                    if (line.startsWith("data: ")) data += line.slice(6);
+                });
+
+                const payload = JSON.parse(data);
+
+                if (kind === "progress") displayProgress(payload);
+                if (kind === "error") throw new Error(payload.detail || "Website analysis failed.");
+                if (kind === "result") return payload;
+            }
+        }
+    }
+
+
     // Display AI recommendations
     function displayRecommendations(aiData) {
 
@@ -291,7 +408,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
                     <p>
                         <strong>Action:</strong>
-                        ${escapeHtml(item.action)}
+                        <span class="action-text"></span>
                     </p>
 
                 </div>
@@ -299,6 +416,8 @@ document.addEventListener("DOMContentLoaded", () => {
             `).join("")}
 
         `;
+
+        typeActions(items.map(item => item.action || ""));
     }
 
 
@@ -436,7 +555,7 @@ document.addEventListener("DOMContentLoaded", () => {
         results.classList.remove("hidden");
 
         scoreContainer.innerHTML =
-            "<p>Analyzing SEO performance...</p>";
+            '<div class="progress-box"><p><span class="spinner"></span> Starting the audit...</p></div>';
 
         pageContainer.innerHTML = "";
         brokenLinksContainer.innerHTML = "";
@@ -462,20 +581,22 @@ document.addEventListener("DOMContentLoaded", () => {
             });
 
 
-            const data = await response.json();
-
-
             if (!response.ok) {
 
+                const errorData = await response.json();
+
                 // 422 validation errors return a list; others a string.
-                const detail = Array.isArray(data.detail)
-                    ? data.detail.map(error => error.msg).join("; ")
-                    : data.detail;
+                const detail = Array.isArray(errorData.detail)
+                    ? errorData.detail.map(error => error.msg).join("; ")
+                    : errorData.detail;
 
                 throw new Error(
                     detail || "Website analysis failed."
                 );
             }
+
+
+            const data = await readAuditStream(response);
 
 
             // Ignore results if the user has cleared the input

@@ -219,3 +219,20 @@ def test_link_that_timed_out_once_is_retried_before_reporting(monkeypatch):
 
     assert result["unverified_links"] == []
     assert site.fetched_paths().count("/about") >= 2   # retried
+
+
+def test_crawler_reports_progress_before_each_page(monkeypatch):
+    site = FakeSite({
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/about">a</a>')),
+        "/about": ("html", html_page("About Acme Widgets and the team behind it", "<h1>About</h1>")),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+    events = []
+
+    async def collect(event):
+        events.append(event)
+
+    asyncio.run(crawl_website(BASE + "/", on_progress=collect))
+
+    assert [(e["url"], e["pages_done"]) for e in events] == [(BASE + "/", 0), (BASE + "/about", 1)]
