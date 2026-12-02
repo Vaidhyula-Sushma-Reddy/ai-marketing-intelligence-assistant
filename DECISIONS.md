@@ -17,8 +17,11 @@
   header; exactly one H1 with text (or an image with ALT); `<img>` with no `alt`
   attribute. `alt=""` counts as decorative, not missing (the Lighthouse/axe rule).
   More than one H1 fails: allowed in HTML5, but one main topic is clearer.
-- **Score:** 20 points per metric; per-page metrics score the share of pages
-  passing. Grades: ≥ 90 Excellent, ≥ 75 Good, ≥ 50 Needs Improvement.
+- - **Score:** 20 points per metric; per-page metrics score the share of pages
+  passing. A page counts for metadata only if title *and* description pass: both
+  appear together in a search result. Broken links are all-or-nothing (20 or 0)
+  because the brief's pass rule is "zero broken links". Grades: ≥ 90 Excellent,
+  ≥ 75 Good, ≥ 50 Needs Improvement.
 - **No database.** Each audit is computed fresh; nothing needs to be stored.
 - **Bonus AI-search signal (not scored):** pages with almost no text in the HTML
   but with scripts are flagged; many AI crawlers do not run JavaScript.

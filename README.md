@@ -109,18 +109,19 @@ Audit is returned as JSON and shown on the web page
 Each metric is worth 20 points, for a total of 100.
 
 ```text
-metadata = (pages where title AND meta description pass) / total pages × 20
-broken_links = 20 if there are no broken links, otherwise 0
-headings = (pages with exactly one non-empty H1) / total pages × 20
-image_alt = average ALT coverage of pages that have images × 20 (20 if no page has images)
-indexability = (pages without noindex) / total pages × 20
+metadata      = (pages where title AND meta description pass) / total pages × 20
+broken_links  = 20 if there are no broken links, otherwise 0
+headings      = (pages with exactly one non-empty H1) / total pages × 20
+coverage      = images with an alt attribute / images on the page × 100   (per page)
+image_alt     = average coverage of pages that have images / 100 × 20
+                (pages without images are left out; 20 if no page has images)
+indexability  = (pages without noindex) / total pages × 20
 overall score = metadata + broken_links + headings + image_alt + indexability
 ```
 
-Grades: 90–100 Excellent, 75–89 Good, 50–74 Needs Improvement, below 50 Poor.
+Grades: 90–100 Excellent, 75–89 Good, 50–74 Needs Improvement, below 50 Poor. If no page can be crawled, the score is 0 and the grade is N/A.
 
-Example (basecamp.com, 20 pages): 7 + 20 + 20 + 20 + 20 = 87, Good. Unverified links, the JavaScript warning and skipped duplicates are reported but do not change the score.
-
+Example (basecamp.com, 20 pages): 7 + 20 + 20 + 20 + 20 = 87, Good. Unverified links, the JavaScript warning, skipped duplicates and canonical tags are reported but do not change the score.
 ## Project Structure
 
 ```text
