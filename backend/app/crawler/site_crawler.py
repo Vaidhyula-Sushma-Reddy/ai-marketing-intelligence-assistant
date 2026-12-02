@@ -87,7 +87,7 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                 metadata = analyze_metadata(html)
                 headings = analyze_headings(html)
                 images = analyze_images(html)
-                indexability = analyze_indexability(html)
+                indexability = analyze_indexability(html, result["headers"])
 
                 internal_links = extract_internal_links(
                     html,
