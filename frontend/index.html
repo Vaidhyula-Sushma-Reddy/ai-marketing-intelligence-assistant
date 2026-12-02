@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>AI Marketing Intelligence Assistant</title>
+
+    <link rel="stylesheet" href="style.css?v=3">
+</head>
+
+<body>
+
+    <header>
+        <h1>AI Marketing Intelligence Assistant</h1>
+        <p>Analyze your website's SEO performance</p>
+    </header>
+
+    <main>
+
+        <section class="audit-box">
+
+            <h2>Website SEO Audit</h2>
+
+            <p>Enter your website URL to analyze its SEO performance.</p>
+
+            <form id="audit-form">
+
+                <input
+                    type="url"
+                    id="website-url"
+                    placeholder="https://example.com"
+                    required
+                >
+
+                <button type="submit" id="audit-button">
+                    Analyze Website
+                </button>
+
+            </form>
+
+            <p id="status-message"></p>
+
+        </section>
+
+
+        <section id="results" class="hidden">
+
+            <h2>SEO Audit Results</h2>
+
+            <div id="score"></div>
+
+            <div id="page-results"></div>
+
+            <div id="broken-links"></div>
+
+            <div id="recommendations"></div>
+
+        </section>
+
+    </main>
+
+    <script src="app.js?v=4"></script>
+
+</body>
+</html>

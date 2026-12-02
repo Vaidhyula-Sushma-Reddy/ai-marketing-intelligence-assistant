@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.pyc
+venv/
+.env
+
+# Testing
+.pytest_cache/
+
+# VS Code
+.vscode/

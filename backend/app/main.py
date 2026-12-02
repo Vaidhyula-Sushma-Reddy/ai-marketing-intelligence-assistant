@@ -1,0 +1,162 @@
+import asyncio
+
+import httpx
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from dotenv import load_dotenv
+
+from backend.app.schemas.url_schema import AuditRequest
+from backend.app.crawler.fetcher import fetch_page
+from backend.app.crawler.site_crawler import crawl_website
+from backend.app.scoring.score_calculator import calculate_seo_score
+from backend.app.ai.recommendations import (
+    generate_recommendations,
+    create_fallback_recommendations
+)
+
+# Load environment variables
+load_dotenv()
+
+# Create FastAPI application
+app = FastAPI(
+    title="AI Marketing Intelligence Assistant",
+    description="An API that crawls websites and checks important SEO metrics.",
+    version="1.0.0"
+)
+
+# Enable CORS for frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5500",
+        "http://localhost:5500"
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# Home endpoint
+@app.get("/")
+def home():
+    return {
+        "message": "Welcome to AI Marketing Intelligence Assistant!",
+        "status": "running"
+    }
+
+
+# Health endpoint
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy"
+    }
+
+
+# Validate URL endpoint
+@app.post("/audit/validate")
+def validate_url(request: AuditRequest):
+    return {
+        "message": "URL is valid!",
+        "url": str(request.url)
+    }
+
+
+# Fetch website endpoint
+@app.post("/audit/fetch")
+async def fetch_website(request: AuditRequest):
+    try:
+        result = await fetch_page(str(request.url))
+
+        return {
+            "message": "Website fetched successfully!",
+            "url": result["url"],
+            "status_code": result["status_code"],
+            "html_length": len(result["html"]),
+            "html_preview": result["html"][:500]
+        }
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except httpx.HTTPError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not fetch website: {str(error)}"
+        )
+
+
+# Complete SEO audit endpoint
+@app.post("/audit/crawl")
+async def crawl_website_api(request: AuditRequest):
+
+    try:
+        # Step 1: Crawl website
+        result = await asyncio.wait_for(
+            crawl_website(
+                str(request.url),
+                max_pages=20
+            ),
+            timeout=90
+        )
+
+        # Step 2: Check whether any pages were crawled
+        if not result["pages"]:
+            raise HTTPException(
+                status_code=502,
+                detail="Could not crawl this website. Please check whether the website is accessible."
+            )
+
+        # Step 3: Calculate SEO score
+        score = calculate_seo_score(
+            result["pages"],
+            result["broken_links"]
+        )
+
+        result["seo_score"] = score
+
+        # Step 4: Generate AI recommendations
+        try:
+            ai_result = await asyncio.wait_for(
+                generate_recommendations(result),
+                timeout=30
+            )
+
+        except Exception:
+            # Use fallback recommendations if AI fails
+            ai_result = create_fallback_recommendations(result)
+
+        result["ai_recommendations"] = ai_result
+
+        return result
+
+    except HTTPException:
+        raise
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error)
+        )
+
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status_code=504,
+            detail="Website crawling took too long. Please try again."
+        )
+
+    except httpx.HTTPError as error:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Website request failed: {str(error)}"
+        )
+
+    except Exception as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"SEO audit failed: {str(error)}"
+        )
