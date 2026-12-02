@@ -37,3 +37,26 @@ def test_link_checks_send_our_user_agent(monkeypatch):
 
     assert result["broken_links"] == []
     assert site.requests[0].headers["user-agent"].startswith("AIMarketingSEOAuditBot")
+
+
+def test_429_is_unverified_not_broken(monkeypatch):
+    # Regression (bug #4): HTTP 429 means "slow down", not "page is broken".
+    monkeypatch.setattr(link_checker, "RATE_LIMIT_RETRY_SECONDS", 0)
+    site = FakeSite({"/busy": ("status", 429)})
+
+    result = check(site, ["/busy"])
+
+    assert result["broken_links"] == []
+    assert result["unverified_links"][0]["url"] == BASE + "/busy"
+    assert "429" in result["unverified_links"][0]["reason"]
+    # It waited and retried once before giving up.
+    assert site.fetched_paths() == ["/busy", "/busy"]
+
+
+def test_same_link_on_page_is_checked_once():
+    site = FakeSite({})
+
+    result = check(site, ["/missing", "/missing", "/missing"])
+
+    assert len(result["broken_links"]) == 1
+    assert site.fetched_paths() == ["/missing"]

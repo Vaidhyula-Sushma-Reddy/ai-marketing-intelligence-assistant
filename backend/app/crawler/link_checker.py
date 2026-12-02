@@ -4,6 +4,43 @@ import httpx
 from backend.app.crawler.fetcher import make_client
 
 
+# HTTP 429 means "you are sending requests too fast", not "this page is
+# broken". We wait once and retry; if it is still 429 the link is reported
+# as unverified instead of broken. Tests set this to 0.
+RATE_LIMIT_RETRY_SECONDS = 2.0
+
+
+async def _request_link(client, link):
+    """
+    Request a link and return what we learned about it.
+    Uses a streamed GET so only the headers are read: large files such as
+    PDFs or videos are not downloaded just to learn their status code.
+    """
+
+    try:
+        for attempt in range(2):
+            async with client.stream("GET", link) as response:
+                result = {
+                    "status_code": response.status_code,
+                    "final_url": str(response.url),
+                    "content_type": response.headers.get("content-type", ""),
+                    "error": None,
+                }
+
+            if response.status_code != 429 or attempt == 1:
+                return result
+
+            await asyncio.sleep(RATE_LIMIT_RETRY_SECONDS)
+
+    except (ValueError, httpx.HTTPError) as error:
+        return {
+            "status_code": None,
+            "final_url": None,
+            "content_type": None,
+            "error": str(error) or type(error).__name__,
+        }
+
+
 async def check_internal_links(
     links,
     source_page,
@@ -12,10 +49,10 @@ async def check_internal_links(
     semaphore=None
 ):
     broken_links = []
-    errors = []
+    unverified_links = []
 
     # Reuse the cache and semaphore provided by the main crawler.
-    # Defaults keep this function compatible with existing tests.
+    # Defaults keep this function usable on its own (e.g. in tests).
     if cache is None:
         cache = {}
 
@@ -39,29 +76,24 @@ async def check_internal_links(
 
                 # Check again after acquiring the semaphore.
                 if link not in cache:
-                    try:
-                        # The client checks every URL (and redirect hop)
-                        # is public before sending, and sends our User-Agent.
-                        response = await client.get(link)
-
-                        cache[link] = {
-                            "status_code": response.status_code,
-                            "error": None
-                        }
-
-                    except (ValueError, httpx.HTTPError) as error:
-                        cache[link] = {
-                            "status_code": None,
-                            "error": str(error)
-                        }
+                    # The client checks every URL (and redirect hop)
+                    # is public before sending, and sends our User-Agent.
+                    cache[link] = await _request_link(client, link)
 
         result = cache[link]
 
         if result["error"] is not None:
-            errors.append({
+            unverified_links.append({
                 "url": link,
                 "source_page": source_page,
-                "error": result["error"]
+                "reason": result["error"]
+            })
+
+        elif result["status_code"] == 429:
+            unverified_links.append({
+                "url": link,
+                "source_page": source_page,
+                "reason": "Rate limited by the website (HTTP 429)"
             })
 
         elif result["status_code"] >= 400:
@@ -82,6 +114,6 @@ async def check_internal_links(
 
     return {
         "broken_links": broken_links,
-        "errors": errors,
+        "unverified_links": unverified_links,
         "checked_links": len(unique_links)
     }

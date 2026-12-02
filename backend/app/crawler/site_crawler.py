@@ -19,6 +19,7 @@ async def crawl_website(start_url: str, max_pages: int = 20):
     pages = []
     all_broken_links = []
     all_errors = []
+    all_unverified = []
 
     # Shared cache: each link is requested only once per audit.
     link_cache = {}
@@ -71,8 +72,8 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                     link_result["broken_links"]
                 )
 
-                all_errors.extend(
-                    link_result["errors"]
+                all_unverified.extend(
+                    link_result["unverified_links"]
                 )
 
                 pages.append({
@@ -116,6 +117,7 @@ async def crawl_website(start_url: str, max_pages: int = 20):
         "max_pages": max_pages,
         "pages": pages,
         "broken_links": all_broken_links,
+        "unverified_links": all_unverified,
         "errors": all_errors,
         "unique_links_checked": len(link_cache)
     }
