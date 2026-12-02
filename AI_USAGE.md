@@ -2,7 +2,7 @@
 
 ## Tools and what for
 
-- **ChatGPT + VScode**
+- **ChatGPT**
   first version of the crawler, analyzers, scoring and web page (commit "Initial implementation").
 - **Claude:** checked the project against the brief, found bugs by running the
   crawler against a local test website with known problems, and wrote the fixes and
