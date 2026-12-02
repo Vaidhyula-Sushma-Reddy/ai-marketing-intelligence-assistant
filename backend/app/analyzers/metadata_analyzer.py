@@ -1,41 +1,71 @@
 from bs4 import BeautifulSoup
 
 
+# Pass rules from the brief.
+TITLE_MIN, TITLE_MAX = 30, 60
+DESCRIPTION_MIN, DESCRIPTION_MAX = 70, 160
+
+
+def clean_text(text):
+    """
+    Collapse runs of spaces, tabs and newlines into single spaces.
+    Browsers and Google display "<title>About\\n    Us</title>" as
+    "About Us", so that is the length that matters.
+    """
+
+    return " ".join(text.split()) if text else ""
+
+
+def check_length(value, minimum, maximum):
+    """Return (status, reason) so the report says WHY something failed."""
+
+    if not value:
+        return "FAIL", "MISSING"
+
+    if len(value) < minimum:
+        return "FAIL", "TOO_SHORT"
+
+    if len(value) > maximum:
+        return "FAIL", "TOO_LONG"
+
+    return "PASS", "OK"
+
+
 def analyze_metadata(html: str):
     soup = BeautifulSoup(html, "html.parser")
 
-    # Extract title
-    title_tag = soup.find("title")
-    title = title_tag.get_text(strip=True) if title_tag else None
+    # Look in <head> first: an inline <svg> in the body can also contain
+    # a <title> element, which is not the page title.
+    head = soup.head or soup
 
-    # Extract meta description
+    title_tag = head.find("title") or soup.find("title")
+    title = clean_text(title_tag.get_text()) if title_tag else ""
+
     description_tag = soup.find(
         "meta",
         attrs={"name": lambda value: value and value.lower() == "description"}
     )
 
-    description = None
+    description = clean_text(description_tag.get("content", "")) if description_tag else ""
 
-    if description_tag:
-        description = description_tag.get("content", "").strip()
-
-    # Calculate character lengths
-    title_length = len(title) if title else 0
-    description_length = len(description) if description else 0
-
-    # Check SEO rules
-    title_pass = 30 <= title_length <= 60
-    description_pass = 70 <= description_length <= 160
+    title_status, title_reason = check_length(title, TITLE_MIN, TITLE_MAX)
+    description_status, description_reason = check_length(
+        description, DESCRIPTION_MIN, DESCRIPTION_MAX
+    )
 
     return {
         "title": {
-            "value": title,
-            "length": title_length,
-            "status": "PASS" if title_pass else "FAIL"
+            "value": title or None,
+            "present": bool(title),
+            "length": len(title),
+            "status": title_status,
+            "reason": title_reason
         },
         "meta_description": {
-            "value": description,
-            "length": description_length,
-            "status": "PASS" if description_pass else "FAIL"
+            "value": description or None,
+            "present": bool(description),
+            "length": len(description),
+            "status": description_status,
+            "reason": description_reason
         }
     }
