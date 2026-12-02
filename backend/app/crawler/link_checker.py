@@ -1,7 +1,7 @@
 import asyncio
 import httpx
 
-from backend.app.crawler.fetcher import validate_public_url
+from backend.app.crawler.fetcher import make_client
 
 
 async def check_internal_links(
@@ -26,11 +26,7 @@ async def check_internal_links(
     own_client = client is None
 
     if own_client:
-        client = httpx.AsyncClient(
-            timeout=5.0,
-            follow_redirects=True,
-            max_redirects=5
-        )
+        client = make_client(timeout=5.0)
 
     # Remove duplicate URLs from this page.
     unique_links = list(dict.fromkeys(links))
@@ -44,12 +40,9 @@ async def check_internal_links(
                 # Check again after acquiring the semaphore.
                 if link not in cache:
                     try:
-                        validate_public_url(link)
-
+                        # The client checks every URL (and redirect hop)
+                        # is public before sending, and sends our User-Agent.
                         response = await client.get(link)
-
-                        # Validate the final destination after redirects.
-                        validate_public_url(str(response.url))
 
                         cache[link] = {
                             "status_code": response.status_code,

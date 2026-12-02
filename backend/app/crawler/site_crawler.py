@@ -1,9 +1,8 @@
 import asyncio
-import httpx
 
 from collections import deque
 
-from backend.app.crawler.fetcher import fetch_page
+from backend.app.crawler.fetcher import fetch_page, make_client
 from backend.app.analyzers.link_analyzer import extract_internal_links
 from backend.app.analyzers.metadata_analyzer import analyze_metadata
 from backend.app.analyzers.heading_analyzer import analyze_headings
@@ -27,12 +26,10 @@ async def crawl_website(start_url: str, max_pages: int = 20):
     # Allow 10 link requests at the same time.
     semaphore = asyncio.Semaphore(10)
 
-    # Reuse one HTTP client for all link checks.
-    async with httpx.AsyncClient(
-        timeout=5.0,
-        follow_redirects=True,
-        max_redirects=5
-    ) as link_client:
+    # One HTTP client for page fetches AND link checks, so both send the
+    # same User-Agent. (Before, link checks used the default python-httpx
+    # agent, and sites that block it showed false 403 "broken" links.)
+    async with make_client(timeout=10.0) as link_client:
 
         while queue and len(visited) < max_pages:
 
@@ -46,7 +43,7 @@ async def crawl_website(start_url: str, max_pages: int = 20):
             try:
                 print("CRAWLING:", current_url)
 
-                result = await fetch_page(current_url)
+                result = await fetch_page(current_url, link_client)
 
                 html = result["html"]
                 page_url = result["url"]
