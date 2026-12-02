@@ -10,6 +10,7 @@ from backend.app.analyzers.metadata_analyzer import analyze_metadata
 from backend.app.analyzers.heading_analyzer import analyze_headings
 from backend.app.analyzers.image_analyzer import analyze_images
 from backend.app.analyzers.indexability_analyzer import analyze_indexability
+from backend.app.analyzers.content_analyzer import analyze_content
 from backend.app.crawler.link_checker import check_internal_links
 
 
@@ -165,6 +166,7 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                     "headings": headings,
                     "images": images,
                     "indexability": indexability,
+                    "content": analyze_content(html),
                     "internal_links_count": len(internal_links)
                 })
 

@@ -28,6 +28,12 @@ FINDING_TYPES = {
         "HIGH", "Pages with no meta description",
         "Write a 70-160 character meta description that says what the page offers and why to click.",
     ),
+    "needs_javascript": (
+        "MEDIUM", "Pages whose content only appears with JavaScript",
+        "Make sure the main text, title and headings are in the HTML the server sends "
+        "(server-side rendering or pre-rendering). Many AI search crawlers do not run "
+        "JavaScript, and results for these pages may describe an empty page.",
+    ),
     "title_too_long": (
         "MEDIUM", "Titles longer than 60 characters",
         "Shorten these titles to 60 characters so Google does not cut them off.",
@@ -85,6 +91,9 @@ def _page_finding_ids(page):
 
     if page["indexability"]["noindex"]:
         ids.append("noindex")
+
+    if page.get("content", {}).get("likely_needs_javascript"):
+        ids.append("needs_javascript")
 
     return ids
 
