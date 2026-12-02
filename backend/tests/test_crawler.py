@@ -28,3 +28,49 @@ def test_redirect_to_known_page_is_not_crawled_twice(monkeypatch):
     result = crawl(monkeypatch, site)
 
     assert sorted(page_urls(result)) == [BASE + "/", BASE + "/about"]
+
+
+def test_broken_links_and_files_are_not_crawled_as_pages(monkeypatch):
+    # Regression (bug #8): broken links and the PDF were queued as pages.
+    # Each used a slot of the max_pages budget and was reported twice
+    # (as a broken link AND as a crawl error).
+    site = FakeSite({
+        "/": ("html", html_page(
+            "Acme Widgets - Smart Home Products for Everyone",
+            '<h1>Home</h1><a href="/missing">x</a><a href="/error">x</a>'
+            '<a href="/guide.pdf">x</a><a href="/about">x</a>')),
+        "/about": ("html", html_page("About Acme Widgets and the team behind it", "<h1>About</h1>")),
+        "/error": ("status", 500),
+        "/guide.pdf": ("file", "application/pdf"),
+    })
+
+    result = crawl(monkeypatch, site)
+
+    assert sorted(page_urls(result)) == [BASE + "/", BASE + "/about"]
+    assert {link["url"] for link in result["broken_links"]} == {BASE + "/missing", BASE + "/error"}
+    assert result["errors"] == []
+    # Each link is requested once by the checker; only real pages are fetched again.
+    assert site.fetched_paths().count("/missing") == 1
+    assert site.fetched_paths().count("/guide.pdf") == 1
+
+
+def test_max_pages_limit_is_respected(monkeypatch):
+    links = "".join(f'<a href="/p{i}">x</a>' for i in range(10))
+    routes = {"/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone", links))}
+    for i in range(10):
+        routes[f"/p{i}"] = ("html", html_page(f"Product page number {i} at Acme Widgets", "<h1>P</h1>"))
+
+    result = crawl(monkeypatch, FakeSite(routes), max_pages=3)
+
+    assert result["pages_crawled"] == 3
+
+
+def test_www_and_bare_domain_are_the_same_site():
+    from backend.app.analyzers.link_analyzer import extract_internal_links
+
+    links = extract_internal_links(
+        '<a href="https://example.com/a">a</a><a href="https://other.com/b">b</a>',
+        "https://www.example.com/",
+    )
+
+    assert links == ["https://example.com/a"]

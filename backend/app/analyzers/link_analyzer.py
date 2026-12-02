@@ -2,10 +2,21 @@ from bs4 import BeautifulSoup
 from urllib.parse import urljoin, urlparse
 
 
+def site_key(hostname: str) -> str:
+    """
+    Treat example.com and www.example.com as the same website, so links
+    between them count as internal (most sites redirect one to the other).
+    """
+
+    hostname = (hostname or "").lower()
+
+    return hostname[4:] if hostname.startswith("www.") else hostname
+
+
 def extract_internal_links(html: str, page_url: str):
     soup = BeautifulSoup(html, "html.parser")
 
-    base_domain = urlparse(page_url).hostname
+    base_site = site_key(urlparse(page_url).hostname)
 
     internal_links = set()
 
@@ -22,7 +33,7 @@ def extract_internal_links(html: str, page_url: str):
 
         if (
             parsed_url.scheme in ("http", "https")
-            and parsed_url.hostname == base_domain
+            and site_key(parsed_url.hostname) == base_site
         ):
             # Remove fragments to avoid duplicate links
             clean_url = parsed_url._replace(
