@@ -25,6 +25,20 @@ def test_image_analyzer():
     assert result["alt_coverage_percentage"] == 50.0
 
 
+def test_empty_alt_is_decorative_not_missing():
+    result = analyze_images('<img src="icon.svg" alt=""><img src="shoe.jpg">')
+
+    assert result["missing_alt"] == 1
+    assert result["decorative_empty_alt"] == 1
+
+
+def test_page_without_images_is_not_applicable():
+    result = analyze_images("<p>No images here</p>")
+
+    assert result["status"] == "NOT_APPLICABLE"
+    assert result["total_images"] == 0
+
+
 def test_internal_link_extraction():
     html = """
     <a href="/about">About</a>
