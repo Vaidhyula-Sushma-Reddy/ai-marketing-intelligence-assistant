@@ -104,6 +104,47 @@ Audit is returned as JSON and shown on the web page
 | H1 heading | The H1 tells visitors and search engines what the page is about. | `<h1>` tags that contain text (or an image with ALT text). | Good: exactly one non-empty H1. Bad: none, empty, or more than one. |
 | Image ALT text | Brings image-search traffic, helps search engines and AI understand images, and is an accessibility requirement. | `<img>` tags without an `alt` attribute. `alt=""` counts as a decorative image (the Lighthouse/axe rule). | Good: no images missing ALT text. |
 
+### Why these three metrics
+
+The brief asks for the three metrics that matter most to a marketing team. I chose
+them in order of what blocks results first: can the page be found at all, then is it
+understood, then is every part of it usable.
+
+**1. Indexability: can the page appear in search at all?**
+- *Why it matters:* a page with `noindex` is removed from Google, and from AI search
+  tools that rely on search indexes. Every other SEO fix on that page is wasted, and a
+  `noindex` left over from a staging site can silently hide a product page.
+- *How I measure it:* the page is blocked if `noindex` or `none` appears in
+  `<meta name="robots">`, in `<meta name="googlebot">`, or in the `X-Robots-Tag` HTTP header.
+- *Good:* no `noindex` on pages meant to be found. *Bad:* `noindex` on any page that
+  should bring visitors (product, pricing, features).
+
+**2. H1 heading: is it clear what the page is about?**
+- *Why it matters:* the H1 is the page's main headline. Search engines and AI answer
+  engines use it to understand the topic, and visitors use it to confirm they landed
+  on the right page.
+- *How I measure it:* count the `<h1>` tags that contain text (or an image with ALT
+  text, such as a logo used as the heading).
+- *Good:* exactly one non-empty H1. *Bad:* none, an empty `<h1></h1>`, or several
+  (the main topic becomes unclear).
+
+**3. Image ALT text: are product images usable by search engines and every visitor?**
+- *Why it matters:* ALT text is how search engines, AI tools and screen readers
+  understand an image. It brings image-search traffic, and accessibility is a legal
+  requirement in many places, so missing ALT text is also a brand risk.
+- *How I measure it:* `<img>` tags with no `alt` attribute. `alt=""` is the correct
+  way to mark a decorative image, so it is not counted as missing.
+- *Good:* no images missing ALT text. *Bad:* any image without an `alt` attribute;
+  the score uses the share of images covered.
+
+**Metrics I considered but did not choose**
+- *Page speed / Core Web Vitals:* important, but needs a real browser and gives
+  unstable numbers on a shared or proxied network, so it would not be reliable here.
+- *Mobile-friendliness:* also needs a browser to render the page.
+- *Structured data (schema.org):* useful for rich results and AI search; it is my
+  first candidate for a sixth metric. Instead, the app flags pages whose content only
+  appears with JavaScript, which many AI crawlers cannot see (reported, not scored).
+
 ### Overall Score Calculation
 
 Each metric is worth 20 points, for a total of 100.
