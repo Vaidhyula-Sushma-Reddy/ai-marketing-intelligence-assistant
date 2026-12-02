@@ -158,3 +158,25 @@ def test_time_budget_returns_partial_results_instead_of_failing(monkeypatch):
 
     assert result["pages_crawled"] == 1          # the first page is always audited
     assert result["stopped_early"] is True
+
+
+def test_one_page_with_many_slow_links_does_not_use_the_whole_budget(monkeypatch):
+    # Seen in an end-to-end run: a homepage with 200 slow links used all
+    # 60 seconds, so the fast /about page was never audited.
+    monkeypatch.setattr(site_crawler, "PAGE_LINK_CHECK_MIN_SECONDS", 0.1)
+    slow_links = "".join(f'<a href="/slow{i}">s</a>' for i in range(3))
+    routes = {
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/about">a</a>' + slow_links)),
+        "/about": ("html", html_page("About Acme Widgets and the team behind it", "<h1>About</h1>")),
+    }
+    for i in range(3):
+        routes[f"/slow{i}"] = ("slow", 5)
+    site = FakeSite(routes)
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/", time_budget=2))
+
+    assert page_urls(result) == [BASE + "/", BASE + "/about"]
+    assert len(result["unverified_links"]) == 3
+    assert result["stopped_early"] is False      # every page was audited in time

@@ -16,6 +16,12 @@ from backend.app.crawler.link_checker import TIME_LIMIT_REASON, check_internal_l
 
 logger = logging.getLogger(__name__)
 
+# Link checks for ONE page may use at most this share of the time budget
+# (but at least PAGE_LINK_CHECK_MIN_SECONDS). Otherwise one page with
+# hundreds of slow links uses the whole budget and no other page is audited.
+PAGE_LINK_CHECK_SHARE = 0.25
+PAGE_LINK_CHECK_MIN_SECONDS = 5.0
+
 
 def _is_crawlable(check_result, start_site):
     """
@@ -164,7 +170,13 @@ async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float 
                     client=client,
                     cache=link_cache,
                     semaphore=semaphore,
-                    deadline=deadline
+                    deadline=min(
+                        deadline,
+                        loop.time() + max(
+                            PAGE_LINK_CHECK_MIN_SECONDS,
+                            time_budget * PAGE_LINK_CHECK_SHARE
+                        )
+                    )
                 )
 
                 all_broken_links.extend(
@@ -221,9 +233,11 @@ async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float 
                     "Could not crawl %s: %s", current_url, repr(error)
                 )
 
-    # Incomplete if pages were left in the queue OR some links on audited
-    # pages were not checked before the time limit.
-    if any(link["reason"] == TIME_LIMIT_REASON for link in all_unverified):
+    # Also incomplete if the overall time ran out while links were still
+    # unchecked (even if nothing was left in the queue).
+    if loop.time() >= deadline and any(
+        link["reason"] == TIME_LIMIT_REASON for link in all_unverified
+    ):
         stopped_early = True
 
     return {

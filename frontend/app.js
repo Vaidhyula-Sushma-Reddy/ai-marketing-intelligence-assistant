@@ -70,8 +70,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
             ${stoppedEarly
                 ? `<p class="warning">The audit reached its ${escapeHtml(timeBudget)}-second time limit,
-                   so it covers the pages below only. Some links may be unchecked (listed under
-                   "Links that could not be checked").</p>`
+                   so it covers only the pages below. Links it had no time to check are listed under
+                   "Links that could not be checked".</p>`
                 : ""}
 
             ${duplicatesSkipped > 0

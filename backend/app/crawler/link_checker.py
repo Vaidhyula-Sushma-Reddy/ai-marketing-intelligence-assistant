@@ -12,7 +12,7 @@ RATE_LIMIT_RETRY_SECONDS = 2.0
 # A link check only needs the status code; don't wait as long as for a page.
 LINK_TIMEOUT_SECONDS = 5.0
 
-TIME_LIMIT_REASON = "Not checked: the audit's time limit was reached"
+TIME_LIMIT_REASON = "Not checked: time limit for link checks reached"
 
 
 async def _request_link(client, link):
@@ -36,6 +36,14 @@ async def _request_link(client, link):
                 return result
 
             await asyncio.sleep(RATE_LIMIT_RETRY_SECONDS)
+
+    except httpx.TimeoutException:
+        return {
+            "status_code": None,
+            "final_url": None,
+            "content_type": None,
+            "error": f"No response within {LINK_TIMEOUT_SECONDS:g} seconds",
+        }
 
     except (ValueError, httpx.HTTPError) as error:
         return {
