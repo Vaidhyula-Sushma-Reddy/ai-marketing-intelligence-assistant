@@ -114,9 +114,12 @@ async def crawl_website_api(request: AuditRequest):
         result = await asyncio.wait_for(
             crawl_website(
                 str(request.url),
-                max_pages=20
+                max_pages=20,
+                time_budget=60
             ),
-            timeout=90
+            # Safety net only: the crawler itself stops after ~60 s and
+            # returns partial results, so this should not normally fire.
+            timeout=120
         )
 
         # Step 2: Check whether any pages were crawled

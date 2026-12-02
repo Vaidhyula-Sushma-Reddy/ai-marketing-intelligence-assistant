@@ -11,7 +11,7 @@ from backend.app.analyzers.heading_analyzer import analyze_headings
 from backend.app.analyzers.image_analyzer import analyze_images
 from backend.app.analyzers.indexability_analyzer import analyze_indexability
 from backend.app.analyzers.content_analyzer import analyze_content
-from backend.app.crawler.link_checker import check_internal_links
+from backend.app.crawler.link_checker import TIME_LIMIT_REASON, check_internal_links
 
 
 logger = logging.getLogger(__name__)
@@ -58,7 +58,17 @@ def canonical_key(page_url, canonical_href):
     return canonical
 
 
-async def crawl_website(start_url: str, max_pages: int = 20):
+async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float = 60.0):
+    """
+    Crawl up to max_pages pages, but stop starting new work after
+    time_budget seconds and return what was found so far (with
+    stopped_early=True). Before, a slow site hit the API's hard timeout
+    and the user got an error and no results at all.
+    """
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + time_budget
+    stopped_early = False
 
     queue = deque([start_url])
     # Every URL ever put in the queue, so nothing is queued twice.
@@ -93,6 +103,11 @@ async def crawl_website(start_url: str, max_pages: int = 20):
     async with make_client(timeout=10.0) as client:
 
         while queue and len(pages) < max_pages:
+
+            # Always audit at least the first page.
+            if pages and loop.time() >= deadline:
+                stopped_early = True
+                break
 
             current_url = queue.popleft()
 
@@ -148,7 +163,8 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                     page_url,
                     client=client,
                     cache=link_cache,
-                    semaphore=semaphore
+                    semaphore=semaphore,
+                    deadline=deadline
                 )
 
                 all_broken_links.extend(
@@ -174,9 +190,10 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                 # pages. Queue the URL they finally land on, so a redirect
                 # to a page we know is not fetched again.
                 for link in internal_links:
-                    check = link_cache[link]
+                    check = link_cache.get(link)
 
-                    if not _is_crawlable(check, start_site):
+                    # None: not checked before the time limit.
+                    if check is None or not _is_crawlable(check, start_site):
                         continue
 
                     target = check["final_url"]
@@ -204,10 +221,17 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                     "Could not crawl %s: %s", current_url, repr(error)
                 )
 
+    # Incomplete if pages were left in the queue OR some links on audited
+    # pages were not checked before the time limit.
+    if any(link["reason"] == TIME_LIMIT_REASON for link in all_unverified):
+        stopped_early = True
+
     return {
         "starting_url": start_url,
         "pages_crawled": len(pages),
         "max_pages": max_pages,
+        "stopped_early": stopped_early,
+        "time_budget_seconds": time_budget,
         "pages": pages,
         "broken_links": all_broken_links,
         "unverified_links": all_unverified,

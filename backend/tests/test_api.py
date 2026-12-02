@@ -42,7 +42,7 @@ def test_valid_url_returns_full_audit_json(monkeypatch):
         "indexability": {"noindex": False},
     }
 
-    async def fake_crawl(url, max_pages):
+    async def fake_crawl(url, max_pages, **options):
         return {
             "starting_url": url, "pages_crawled": 1, "max_pages": max_pages,
             "pages": [page],

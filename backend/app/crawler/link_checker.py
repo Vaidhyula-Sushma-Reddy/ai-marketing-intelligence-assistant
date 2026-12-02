@@ -9,6 +9,11 @@ from backend.app.crawler.fetcher import make_client
 # as unverified instead of broken. Tests set this to 0.
 RATE_LIMIT_RETRY_SECONDS = 2.0
 
+# A link check only needs the status code; don't wait as long as for a page.
+LINK_TIMEOUT_SECONDS = 5.0
+
+TIME_LIMIT_REASON = "Not checked: the audit's time limit was reached"
+
 
 async def _request_link(client, link):
     """
@@ -19,7 +24,7 @@ async def _request_link(client, link):
 
     try:
         for attempt in range(2):
-            async with client.stream("GET", link) as response:
+            async with client.stream("GET", link, timeout=LINK_TIMEOUT_SECONDS) as response:
                 result = {
                     "status_code": response.status_code,
                     "final_url": str(response.url),
@@ -46,8 +51,14 @@ async def check_internal_links(
     source_page,
     client=None,
     cache=None,
-    semaphore=None
+    semaphore=None,
+    deadline=None
 ):
+    """
+    deadline: event-loop time (asyncio.get_running_loop().time()) after
+    which unfinished checks are stopped and reported as unverified, so one
+    page with hundreds of slow links cannot use up the whole audit.
+    """
     broken_links = []
     unverified_links = []
 
@@ -68,7 +79,7 @@ async def check_internal_links(
     # Remove duplicate URLs from this page.
     unique_links = list(dict.fromkeys(links))
 
-    async def check_link(link):
+    async def fill_cache(link):
         # Reuse an earlier result if this URL was already checked.
         if link not in cache:
 
@@ -80,9 +91,38 @@ async def check_internal_links(
                     # is public before sending, and sends our User-Agent.
                     cache[link] = await _request_link(client, link)
 
-        result = cache[link]
+    try:
+        tasks = [asyncio.create_task(fill_cache(link)) for link in unique_links]
 
-        if result["error"] is not None:
+        if tasks:
+            timeout = None
+
+            if deadline is not None:
+                timeout = max(0.0, deadline - asyncio.get_running_loop().time())
+
+            done, pending = await asyncio.wait(tasks, timeout=timeout)
+
+            for task in pending:
+                task.cancel()
+
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    finally:
+        if own_client:
+            await client.aclose()
+
+    # Classify in page order, so the report lists links as they appear.
+    for link in unique_links:
+        result = cache.get(link)
+
+        if result is None:
+            unverified_links.append({
+                "url": link,
+                "source_page": source_page,
+                "reason": TIME_LIMIT_REASON
+            })
+
+        elif result["error"] is not None:
             unverified_links.append({
                 "url": link,
                 "source_page": source_page,
@@ -102,15 +142,6 @@ async def check_internal_links(
                 "source_page": source_page,
                 "status_code": result["status_code"]
             })
-
-    try:
-        await asyncio.gather(
-            *(check_link(link) for link in unique_links)
-        )
-
-    finally:
-        if own_client:
-            await client.aclose()
 
     return {
         "broken_links": broken_links,

@@ -4,6 +4,8 @@ so crawler and link-checker tests run offline and give the same result
 every time.
 """
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -35,6 +37,7 @@ class FakeSite:
       ("status", code)             -> that status code
       ("redirect", "/new-path")    -> 301 to the new path (or a full URL)
       ("file", content_type)       -> 200 with a non-HTML content type
+      ("slow", seconds)            -> 200 HTML page, after a delay
     Every request is recorded in .requests so tests can inspect them.
     """
 
@@ -59,6 +62,11 @@ class FakeSite:
         if kind == "redirect":
             location = value if value.startswith("http") else BASE + value
             return httpx.Response(301, headers={"location": location})
+        if kind == "slow":
+            async def respond_later():
+                await asyncio.sleep(value)
+                return httpx.Response(200, text="slow", headers={"content-type": "text/html"})
+            return respond_later()
         if kind == "file":
             return httpx.Response(200, content=b"data", headers={"content-type": value})
         return httpx.Response(value, text="error")

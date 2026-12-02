@@ -60,3 +60,23 @@ def test_same_link_on_page_is_checked_once():
 
     assert len(result["broken_links"]) == 1
     assert site.fetched_paths() == ["/missing"]
+
+
+def test_links_not_checked_before_deadline_are_unverified():
+    # Edge case: hundreds of slow links on one page. Checks still running
+    # at the deadline are stopped and reported, not left to time out the
+    # whole audit.
+    site = FakeSite({"/fast": ("html", "ok"), "/slow": ("slow", 5)})
+
+    async def run():
+        async with site.client() as client:
+            deadline = asyncio.get_running_loop().time() + 0.3
+            return await check_internal_links(
+                [BASE + "/fast", BASE + "/slow"], BASE + "/", client=client, deadline=deadline
+            )
+
+    result = asyncio.run(run())
+
+    assert result["broken_links"] == []
+    assert [link["url"] for link in result["unverified_links"]] == [BASE + "/slow"]
+    assert "time limit" in result["unverified_links"][0]["reason"]

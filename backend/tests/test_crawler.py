@@ -141,3 +141,20 @@ def test_duplicate_found_before_its_canonical_is_still_audited_once(monkeypatch)
 
     assert page_urls(result) == [BASE + "/", BASE + "/intl/en/guide"]
     assert site.fetched_paths().count("/guide") == 1   # link check only, not re-crawled
+
+
+def test_time_budget_returns_partial_results_instead_of_failing(monkeypatch):
+    # Seen on youtube.com: a slow crawl hit the API's hard timeout and the
+    # user got an error with no results. Now the crawl stops at its time
+    # budget and returns what it found, marked stopped_early.
+    site = FakeSite({
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/about">a</a>')),
+        "/about": ("html", html_page("About Acme Widgets and the team behind it", "<h1>About</h1>")),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/", time_budget=0))
+
+    assert result["pages_crawled"] == 1          # the first page is always audited
+    assert result["stopped_early"] is True

@@ -56,7 +56,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
     // Display SEO score
-    function displayScore(score, pagesCount, duplicatesSkipped) {
+    function displayScore(score, pagesCount, duplicatesSkipped, stoppedEarly, timeBudget) {
 
         scoreContainer.innerHTML = `
 
@@ -67,6 +67,12 @@ document.addEventListener("DOMContentLoaded", () => {
             <p>Grade: ${escapeHtml(score.grade)}</p>
 
             <p>Pages crawled: ${escapeHtml(pagesCount)}</p>
+
+            ${stoppedEarly
+                ? `<p class="warning">The audit reached its ${escapeHtml(timeBudget)}-second time limit,
+                   so it covers the pages below only. Some links may be unchecked (listed under
+                   "Links that could not be checked").</p>`
+                : ""}
 
             ${duplicatesSkipped > 0
                 ? `<p>Duplicate URLs skipped (same canonical page): ${escapeHtml(duplicatesSkipped)}</p>`
@@ -218,10 +224,11 @@ document.addEventListener("DOMContentLoaded", () => {
         unverifiedContainer.innerHTML = `
             <h3>Links that could not be checked (${links.length})</h3>
             <p>Not counted as broken. Check these manually.</p>
-            ${links.map(link => `
+            ${links.slice(0, 20).map(link => `
                 <p>${escapeHtml(link.url)} &mdash; ${escapeHtml(link.reason)}
                 (found on ${escapeHtml(link.source_page)})</p>
             `).join("")}
+            ${links.length > 20 ? `<p>...and ${links.length - 20} more (see the JSON response).</p>` : ""}
         `;
     }
 
@@ -307,7 +314,9 @@ document.addEventListener("DOMContentLoaded", () => {
         displayScore(
             score,
             data.pages_crawled ?? data.pages.length,
-            (data.duplicates_skipped || []).length
+            (data.duplicates_skipped || []).length,
+            data.stopped_early,
+            data.time_budget_seconds
         );
 
         displayPages(data.pages);
