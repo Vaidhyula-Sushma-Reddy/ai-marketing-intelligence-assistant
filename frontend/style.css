@@ -143,3 +143,9 @@ button:disabled {
     padding: 2px 12px 2px 0;
     text-transform: capitalize;
 }
+
+.warning {
+    background: #fff4e0;
+    border-left: 4px solid #e0a000;
+    padding: 8px 12px;
+}

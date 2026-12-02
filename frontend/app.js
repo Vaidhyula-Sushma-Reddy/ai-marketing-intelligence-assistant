@@ -56,7 +56,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
     // Display SEO score
-    function displayScore(score, pagesCount) {
+    function displayScore(score, pagesCount, duplicatesSkipped) {
 
         scoreContainer.innerHTML = `
 
@@ -67,6 +67,10 @@ document.addEventListener("DOMContentLoaded", () => {
             <p>Grade: ${escapeHtml(score.grade)}</p>
 
             <p>Pages crawled: ${escapeHtml(pagesCount)}</p>
+
+            ${duplicatesSkipped > 0
+                ? `<p>Duplicate URLs skipped (same canonical page): ${escapeHtml(duplicatesSkipped)}</p>`
+                : ""}
 
             ${score.metric_scores ? `
                 <table class="breakdown">
@@ -101,12 +105,22 @@ document.addEventListener("DOMContentLoaded", () => {
             const headings = page.headings || {};
             const images = page.images || {};
             const indexability = page.indexability || {};
+            const content = page.content || {};
 
             return `
 
                 <div class="page-result">
 
                     <h3>${escapeHtml(page.url)}</h3>
+
+                    ${content.likely_needs_javascript ? `
+                        <p class="warning">
+                            &#9888; This page's content seems to be added by JavaScript
+                            (only ${escapeHtml(content.visible_text_length)} characters of text in the HTML).
+                            The crawler does not run JavaScript, so the results below may describe
+                            an empty page rather than what visitors see.
+                        </p>
+                    ` : ""}
 
                     <p>
                         <strong>Title:</strong>
@@ -292,7 +306,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
         displayScore(
             score,
-            data.pages_crawled ?? data.pages.length
+            data.pages_crawled ?? data.pages.length,
+            (data.duplicates_skipped || []).length
         );
 
         displayPages(data.pages);
