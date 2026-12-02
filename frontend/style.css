@@ -139,3 +139,7 @@ button:disabled {
         padding: 10px;
     }
 }
+.breakdown td {
+    padding: 2px 12px 2px 0;
+    text-transform: capitalize;
+}

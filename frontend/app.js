@@ -1,6 +1,10 @@
 document.addEventListener("DOMContentLoaded", () => {
 
-    const API_URL = "http://127.0.0.1:8000/audit/crawl";
+    // Served by FastAPI at /ui/ -> call the API on the same origin.
+    // Opened another way (e.g. VS Code Live Server) -> call the local API.
+    const API_URL = window.location.pathname.startsWith("/ui")
+        ? "/audit/crawl"
+        : "http://127.0.0.1:8000/audit/crawl";
 
     const form = document.getElementById("audit-form");
     const urlInput = document.getElementById("website-url");
@@ -12,6 +16,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const pageContainer = document.getElementById("page-results");
     const brokenLinksContainer = document.getElementById("broken-links");
     const recommendationsContainer = document.getElementById("recommendations");
+    const unverifiedContainer = document.getElementById("unverified-links");
 
     let controller = null;
 
@@ -44,6 +49,7 @@ document.addEventListener("DOMContentLoaded", () => {
         pageContainer.innerHTML = "";
         brokenLinksContainer.innerHTML = "";
         recommendationsContainer.innerHTML = "";
+        unverifiedContainer.innerHTML = "";
 
         statusMessage.textContent = "";
     }
@@ -61,6 +67,17 @@ document.addEventListener("DOMContentLoaded", () => {
             <p>Grade: ${escapeHtml(score.grade)}</p>
 
             <p>Pages crawled: ${escapeHtml(pagesCount)}</p>
+
+            ${score.metric_scores ? `
+                <table class="breakdown">
+                    ${Object.entries(score.metric_scores).map(([name, points]) => `
+                        <tr>
+                            <td>${escapeHtml(name.replace("_", " "))}</td>
+                            <td>${escapeHtml(points)} / 20</td>
+                        </tr>
+                    `).join("")}
+                </table>
+            ` : ""}
 
         `;
     }
@@ -94,23 +111,30 @@ document.addEventListener("DOMContentLoaded", () => {
                     <p>
                         <strong>Title:</strong>
                         ${escapeHtml(title.status || "N/A")}
-                        (${escapeHtml(title.length ?? 0)} characters)
+                        ${title.reason && title.reason !== "OK" ? `(${escapeHtml(title.reason)})` : ""}
+                        &middot; ${escapeHtml(title.length ?? 0)} characters
+                        <br><em>${escapeHtml(title.value || "(no title)")}</em>
                     </p>
 
                     <p>
                         <strong>Meta description:</strong>
                         ${escapeHtml(description.status || "N/A")}
-                        (${escapeHtml(description.length ?? 0)} characters)
+                        ${description.reason && description.reason !== "OK" ? `(${escapeHtml(description.reason)})` : ""}
+                        &middot; ${escapeHtml(description.length ?? 0)} characters
+                        <br><em>${escapeHtml(description.value || "(no meta description)")}</em>
                     </p>
 
                     <p>
-                        <strong>H1 headings:</strong>
-                        ${escapeHtml(headings.h1_count ?? headings.count ?? 0)}
+                        <strong>H1 heading:</strong>
+                        ${escapeHtml(headings.status || "N/A")}
+                        &middot; ${escapeHtml(headings.message || "")}
                     </p>
 
                     <p>
-                        <strong>Image ALT coverage:</strong>
-                        ${escapeHtml(images.alt_coverage_percentage ?? 0)}%
+                        <strong>Image ALT text:</strong>
+                        ${images.total_images
+                            ? `${escapeHtml(images.alt_coverage_percentage)}% coverage, ${escapeHtml(images.missing_alt)} missing`
+                            : "No images"}
                     </p>
 
                     <p>
@@ -120,7 +144,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
                     <p>
                         <strong>Noindex:</strong>
-                        ${indexability.noindex ? "Yes" : "No"}
+                        ${indexability.noindex
+                            ? `Yes (${escapeHtml(indexability.noindex_source)})`
+                            : "No"}
                     </p>
 
                 </div>
@@ -137,12 +163,12 @@ document.addEventListener("DOMContentLoaded", () => {
         if (!Array.isArray(links) || links.length === 0) {
 
             brokenLinksContainer.innerHTML =
-                "<p>No broken links were reported.</p>";
+                "<h3>Broken internal links</h3><p>No broken links found.</p>";
 
             return;
         }
 
-        brokenLinksContainer.innerHTML = links.map(link => `
+        brokenLinksContainer.innerHTML = `<h3>Broken internal links (${links.length})</h3>` + links.map(link => `
 
             <div class="broken-link">
 
@@ -167,6 +193,25 @@ document.addEventListener("DOMContentLoaded", () => {
     }
 
 
+    // Display links that could not be checked (timeouts, rate limits)
+    function displayUnverifiedLinks(links) {
+
+        if (!Array.isArray(links) || links.length === 0) {
+            unverifiedContainer.innerHTML = "";
+            return;
+        }
+
+        unverifiedContainer.innerHTML = `
+            <h3>Links that could not be checked (${links.length})</h3>
+            <p>Not counted as broken. Check these manually.</p>
+            ${links.map(link => `
+                <p>${escapeHtml(link.url)} &mdash; ${escapeHtml(link.reason)}
+                (found on ${escapeHtml(link.source_page)})</p>
+            `).join("")}
+        `;
+    }
+
+
     // Display AI recommendations
     function displayRecommendations(aiData) {
 
@@ -182,9 +227,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
         recommendationsContainer.innerHTML = `
 
+            <h3>Action list for this week</h3>
+
             <p>
                 <strong>Source:</strong>
-                ${escapeHtml(aiData.source || "Unknown")}
+                ${aiData.source === "gemini"
+                    ? "Gemini (LLM)"
+                    : `Rule-based fallback &mdash; ${escapeHtml(aiData.fallback_reason || "")}`}
             </p>
 
             ${items.map(item => `
@@ -199,8 +248,9 @@ document.addEventListener("DOMContentLoaded", () => {
                     </p>
 
                     <p>
-                        <strong>Page:</strong>
-                        ${escapeHtml(item.page)}
+                        <strong>Pages affected (${escapeHtml(item.page_count)}):</strong>
+                        ${escapeHtml((item.pages || []).slice(0, 3).join(", "))}
+                        ${(item.pages || []).length > 3 ? "and more" : ""}
                     </p>
 
                     <p>
@@ -248,6 +298,8 @@ document.addEventListener("DOMContentLoaded", () => {
         displayPages(data.pages);
 
         displayBrokenLinks(data.broken_links || []);
+
+        displayUnverifiedLinks(data.unverified_links || []);
 
         displayRecommendations(data.ai_recommendations || {});
 
@@ -376,8 +428,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
             if (!response.ok) {
 
+                // 422 validation errors return a list; others a string.
+                const detail = Array.isArray(data.detail)
+                    ? data.detail.map(error => error.msg).join("; ")
+                    : data.detail;
+
                 throw new Error(
-                    data.detail || "Website analysis failed."
+                    detail || "Website analysis failed."
                 );
             }
 
