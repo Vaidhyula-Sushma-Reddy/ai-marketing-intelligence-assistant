@@ -2,10 +2,10 @@ import asyncio
 import logging
 
 from collections import deque
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from backend.app.crawler.fetcher import fetch_page, make_client
-from backend.app.analyzers.link_analyzer import extract_internal_links, site_key
+from backend.app.analyzers.link_analyzer import clean_url, extract_internal_links, site_key
 from backend.app.analyzers.metadata_analyzer import analyze_metadata
 from backend.app.analyzers.heading_analyzer import analyze_headings
 from backend.app.analyzers.image_analyzer import analyze_images
@@ -38,6 +38,25 @@ def _is_crawlable(check_result, start_site):
     return site_key(final_host) == start_site
 
 
+def canonical_key(page_url, canonical_href):
+    """
+    The URL a page says is its "real" address (<link rel="canonical">).
+    /intl/en/pricing and /pricing?ref=nav often both point to /pricing.
+    Search engines index only the canonical URL, so pages sharing one are
+    duplicates. Canonicals pointing to another website are ignored.
+    """
+
+    if not canonical_href:
+        return page_url
+
+    canonical = clean_url(urljoin(page_url, canonical_href.strip()))
+
+    if site_key(urlparse(canonical).hostname) != site_key(urlparse(page_url).hostname):
+        return page_url
+
+    return canonical
+
+
 async def crawl_website(start_url: str, max_pages: int = 20):
 
     queue = deque([start_url])
@@ -45,6 +64,8 @@ async def crawl_website(start_url: str, max_pages: int = 20):
     queued = {start_url}
     # Final URLs (after redirects) of pages already analysed.
     crawled_urls = set()
+    # Canonical URLs of pages already analysed (see canonical_key).
+    audited_keys = set()
 
     # Which website we are auditing. Set from the FIRST page's final URL,
     # because the address typed in may redirect to another domain
@@ -57,6 +78,7 @@ async def crawl_website(start_url: str, max_pages: int = 20):
     all_broken_links = []
     all_unverified = []
     all_errors = []
+    duplicates_skipped = []
 
     # Shared cache: each link is requested only once per audit.
     link_cache = {}
@@ -72,6 +94,10 @@ async def crawl_website(start_url: str, max_pages: int = 20):
         while queue and len(pages) < max_pages:
 
             current_url = queue.popleft()
+
+            # May have become known as a canonical URL after it was queued.
+            if current_url in crawled_urls:
+                continue
 
             try:
                 logger.info("Crawling %s", current_url)
@@ -92,10 +118,23 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                 if start_site is None:
                     start_site = site_key(urlparse(page_url).hostname or "")
 
+                indexability = analyze_indexability(html, result["headers"])
+
+                # Same content under another URL (canonical already
+                # audited): skip it so it is not counted twice.
+                key = canonical_key(page_url, indexability["canonical_url"])
+
+                if key in audited_keys:
+                    duplicates_skipped.append({"url": page_url, "canonical_url": key})
+                    continue
+
+                audited_keys.add(key)
+                # Don't fetch the canonical URL later if a link points to it.
+                crawled_urls.add(key)
+
                 metadata = analyze_metadata(html)
                 headings = analyze_headings(html)
                 images = analyze_images(html)
-                indexability = analyze_indexability(html, result["headers"])
 
                 internal_links = extract_internal_links(
                     html,
@@ -143,7 +182,9 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                     if target in queued or target in crawled_urls:
                         continue
 
-                    if len(queued) >= max_pages:
+                    # Queue a few spare pages: some may turn out to be
+                    # duplicates and be skipped.
+                    if len(queued) >= max_pages * 2:
                         break
 
                     queued.add(target)
@@ -169,5 +210,6 @@ async def crawl_website(start_url: str, max_pages: int = 20):
         "broken_links": all_broken_links,
         "unverified_links": all_unverified,
         "errors": all_errors,
+        "duplicates_skipped": duplicates_skipped,
         "unique_links_checked": len(link_cache)
     }

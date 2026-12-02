@@ -91,3 +91,53 @@ def test_start_url_redirecting_to_another_domain_is_followed(monkeypatch):
     result = crawl(monkeypatch, site)
 
     assert page_urls(result) == ["https://newbrand.example/home", "https://newbrand.example/pricing"]
+
+
+def test_tracking_links_and_canonical_duplicates_are_audited_once(monkeypatch):
+    # Regression (seen on youtube.com): /x, /intl/x and /x?utm_campaign=...
+    # were audited as 3 pages, inflating every finding for that page.
+    guide = (
+        '<html><head><title>The Acme Widgets guide to smart homes</title>'
+        '<link rel="canonical" href="https://shop.example/guide"></head>'
+        '<body><h1>Guide</h1></body></html>'
+    )
+    site = FakeSite({
+        "/": ("html", html_page(
+            "Acme Widgets - Smart Home Products for Everyone",
+            '<h1>Home</h1><a href="/guide?utm_source=nav&utm_medium=menu">a</a>'
+            '<a href="/intl/en/guide">b</a><a href="/guide">c</a>')),
+        "/guide": ("html", guide),
+        "/intl/en/guide": ("html", guide),
+    })
+
+    result = crawl(monkeypatch, site)
+
+    assert page_urls(result) == [BASE + "/", BASE + "/guide"]
+    assert result["duplicates_skipped"] == [
+        {"url": BASE + "/intl/en/guide", "canonical_url": BASE + "/guide"}
+    ]
+
+
+def test_tracking_parameters_are_removed_but_real_ones_kept():
+    from backend.app.analyzers.link_analyzer import clean_url
+
+    assert clean_url("https://a.com/p?utm_source=x&id=7&gclid=abc#top") == "https://a.com/p?id=7"
+
+
+def test_duplicate_found_before_its_canonical_is_still_audited_once(monkeypatch):
+    guide = (
+        '<html><head><title>The Acme Widgets guide to smart homes</title>'
+        '<link rel="canonical" href="/guide"></head><body><h1>Guide</h1></body></html>'
+    )
+    site = FakeSite({
+        "/": ("html", html_page(
+            "Acme Widgets - Smart Home Products for Everyone",
+            '<h1>Home</h1><a href="/intl/en/guide">b</a><a href="/guide">c</a>')),
+        "/guide": ("html", guide),
+        "/intl/en/guide": ("html", guide),
+    })
+
+    result = crawl(monkeypatch, site)
+
+    assert page_urls(result) == [BASE + "/", BASE + "/intl/en/guide"]
+    assert site.fetched_paths().count("/guide") == 1   # link check only, not re-crawled

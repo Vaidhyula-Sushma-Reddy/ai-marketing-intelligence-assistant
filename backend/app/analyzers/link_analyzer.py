@@ -1,5 +1,29 @@
 from bs4 import BeautifulSoup
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
+
+
+# Query parameters added for ad/analytics tracking. They do not change the
+# page, so /pricing?utm_source=x and /pricing are the same page.
+TRACKING_PARAMS = {"gclid", "fbclid", "msclkid", "dclid", "mc_cid", "mc_eid", "_ga", "_gl"}
+
+
+def is_tracking_param(name: str) -> bool:
+    name = name.lower()
+    return name.startswith("utm_") or name in TRACKING_PARAMS
+
+
+def clean_url(url: str) -> str:
+    """Drop the #fragment and tracking parameters; keep everything else."""
+
+    parsed = urlparse(url)
+
+    query = urlencode([
+        (name, value)
+        for name, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if not is_tracking_param(name)
+    ])
+
+    return parsed._replace(fragment="", query=query).geturl()
 
 
 def site_key(hostname: str) -> str:
@@ -40,11 +64,8 @@ def extract_internal_links(html: str, page_url: str):
             parsed_url.scheme in ("http", "https")
             and site_key(parsed_url.hostname) == base_site
         ):
-            # Remove fragments to avoid duplicate links
-            clean_url = parsed_url._replace(
-                fragment=""
-            ).geturl()
-
-            internal_links[clean_url] = None
+            # Remove fragments and tracking parameters to avoid
+            # auditing the same page under several URLs.
+            internal_links[clean_url(absolute_url)] = None
 
     return list(internal_links)
