@@ -10,6 +10,9 @@ import httpx
 # Some sites return 403 to unknown clients such as the default "python-httpx".
 USER_AGENT = "AIMarketingSEOAuditBot/1.0"
 
+# Real web pages are far smaller (a large one is ~1-2 MB of HTML).
+MAX_PAGE_BYTES = 5 * 1024 * 1024
+
 
 def validate_public_url(url: str):
     """
@@ -74,20 +77,35 @@ async def fetch_page(url: str, client: httpx.AsyncClient = None):
         async with make_client(timeout=15.0) as own_client:
             return await fetch_page(url, own_client)
 
-    response = await client.get(url)
+    # Stream the page and stop at MAX_PAGE_BYTES. Reading the whole body at
+    # once let a single huge (or endless) page use all the server's memory:
+    # a 300 MB test page made the app use ~1 GB.
+    async with client.stream("GET", url) as response:
 
-    response.raise_for_status()
+        response.raise_for_status()
 
-    content_type = response.headers.get("content-type", "")
+        content_type = response.headers.get("content-type", "")
 
-    if "text/html" not in content_type.lower():
-        raise ValueError(
-            "The website did not return HTML content."
-        )
+        if "text/html" not in content_type.lower():
+            raise ValueError(
+                "The website did not return HTML content."
+            )
 
-    return {
-        "url": str(response.url),
-        "status_code": response.status_code,
-        "html": response.text,
-        "headers": dict(response.headers),
-    }
+        body = bytearray()
+
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+
+            if len(body) > MAX_PAGE_BYTES:
+                raise ValueError(
+                    f"Page is larger than {MAX_PAGE_BYTES // (1024 * 1024)} MB; not analysed."
+                )
+
+        html = body.decode(response.encoding or "utf-8", errors="replace")
+
+        return {
+            "url": str(response.url),
+            "status_code": response.status_code,
+            "html": html,
+            "headers": dict(response.headers),
+        }

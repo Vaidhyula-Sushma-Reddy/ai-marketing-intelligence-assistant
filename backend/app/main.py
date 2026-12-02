@@ -23,6 +23,8 @@ load_dotenv()
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
+logger = logging.getLogger(__name__)
+
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 
 # Create FastAPI application
@@ -185,10 +187,13 @@ async def crawl_website_api(request: AuditRequest):
             detail=f"Website request failed: {str(error)}"
         )
 
-    except Exception as error:
+    except Exception:
+        # Log the details for the developer; don't show internal error
+        # messages (file paths, library internals) to API users.
+        logger.exception("Unexpected error during audit")
         raise HTTPException(
             status_code=500,
-            detail=f"SEO audit failed: {str(error)}"
+            detail="SEO audit failed because of an unexpected error. Please try again."
         )
 
 
