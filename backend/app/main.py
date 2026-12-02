@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from dotenv import load_dotenv
 
 from backend.app.schemas.url_schema import AuditRequest
-from backend.app.crawler.fetcher import fetch_page
+from backend.app.crawler.fetcher import fetch_page, validate_public_url
 from backend.app.crawler.site_crawler import crawl_website
 from backend.app.scoring.score_calculator import calculate_seo_score
 from backend.app.ai.recommendations import (
@@ -95,6 +95,11 @@ async def fetch_website(request: AuditRequest):
 async def crawl_website_api(request: AuditRequest):
 
     try:
+        # Step 0: Reject private/blocked addresses up front with a clear 400.
+        # (Inside the crawler this error was swallowed per page and the user
+        # got a misleading 502 "could not crawl".)
+        await asyncio.to_thread(validate_public_url, str(request.url))
+
         # Step 1: Crawl website
         result = await asyncio.wait_for(
             crawl_website(
@@ -106,9 +111,12 @@ async def crawl_website_api(request: AuditRequest):
 
         # Step 2: Check whether any pages were crawled
         if not result["pages"]:
+            reason = (
+                result["errors"][0]["error"] if result["errors"] else "no HTML pages found"
+            )
             raise HTTPException(
                 status_code=502,
-                detail="Could not crawl this website. Please check whether the website is accessible."
+                detail=f"Could not crawl this website: {reason}"
             )
 
         # Step 3: Calculate SEO score
