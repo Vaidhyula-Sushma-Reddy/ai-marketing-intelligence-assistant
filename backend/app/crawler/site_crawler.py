@@ -14,6 +14,8 @@ from backend.app.crawler.link_checker import check_internal_links
 async def crawl_website(start_url: str, max_pages: int = 20):
 
     visited = set()
+    # Final URLs (after redirects) of pages already analysed.
+    crawled_urls = set()
     queue = deque([start_url])
 
     pages = []
@@ -48,6 +50,15 @@ async def crawl_website(start_url: str, max_pages: int = 20):
 
                 html = result["html"]
                 page_url = result["url"]
+
+                # A redirect can land on a page we already analysed
+                # (e.g. /old -> /about). Skip it so the page is not
+                # counted twice in the report, the score and the actions.
+                if page_url in crawled_urls:
+                    continue
+
+                crawled_urls.add(page_url)
+                visited.add(page_url)
 
                 metadata = analyze_metadata(html)
                 headings = analyze_headings(html)
