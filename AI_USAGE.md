@@ -35,7 +35,8 @@
 
 ## Checked without AI
 
-I checked the Basecamp report by hand instead of trusting it: I recounted the score (7 pages pass both title and meta
+ I checked the Basecamp report by hand
+instead of trusting it: I recounted the score (7 pages pass both title and meta
 → 7/20, total 87), counted the long descriptions and titles against the per-page
 list, and opened the pricing page's source (Ctrl+U) to confirm the meta description
 really says "Paid plans run to /mo". The brief says metric values must never come
