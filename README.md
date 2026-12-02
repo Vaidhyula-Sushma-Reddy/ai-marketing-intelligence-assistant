@@ -1,134 +1,367 @@
 # AI Marketing Intelligence Assistant
 
-A small app for a marketing team: enter a website URL, and it crawls the site,
-reports five SEO metrics per page, gives an overall SEO score, and uses an LLM
-to turn the findings into a short, prioritised action list for this week.
+AI Marketing Intelligence Assistant is a web application for marketing teams that audits how well a product website is set up for search. The user enters a website URL, the app crawls the site, reports five SEO metrics for every page, calculates an overall SEO score, and uses an LLM (Google Gemini) to turn the findings into a short, prioritised action list a marketer can act on this week.
 
-All metric values and the score come from the crawler. The LLM only orders the
-findings and writes the action text (see [DECISIONS.md](DECISIONS.md)).
+All metric values and the score are calculated by the crawler. The LLM only orders the findings and writes the action text; it cannot change any number, page or score.
 
-- Results for the site I chose: [RESULTS.md](RESULTS.md)
-- Assumptions and open questions: [DECISIONS.md](DECISIONS.md)
-- How I used AI tools: [AI_USAGE.md](AI_USAGE.md)
+Related documents:
 
-## Setup
+- [RESULTS.md](RESULTS.md): the website I audited (basecamp.com), why I chose it, and the full report
+- [DECISIONS.md](DECISIONS.md): assumptions, unclear parts of the brief, and choices to revisit
+- [AI_USAGE.md](AI_USAGE.md): how I used AI tools, where they were wrong, and how I caught it
 
-Requires Python 3.10+ (tested on 3.10 and 3.12, Linux).
+## Features
 
-```bash
-git clone <this-repo-url>
-cd ai-marketing-intelligence-assistant
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-cp .env.example .env        # then put your Gemini API key in .env
+- Crawls up to 20 pages of a website, following links in the order they appear on the page (navigation first)
+- Checks every page for five SEO metrics: title and meta description, broken internal links, H1 heading, image ALT text, and indexability
+- Shows the title and meta description text, their lengths, and the reason they fail (MISSING, TOO_SHORT, TOO_LONG)
+- Lists every broken internal link (HTTP 4xx/5xx) with the page it was found on
+- Calculates an overall SEO score out of 100 with a per-metric breakdown and a grade
+- Uses Gemini to create a prioritised action list of at most 5 items, grouped by issue
+- Falls back to a rule-based action list if Gemini is unavailable, and says why
+- Flags pages whose content only appears with JavaScript (an AI-search signal: many AI crawlers do not run JavaScript)
+- Skips duplicate pages (same canonical URL, or tracking parameters such as `utm_source`)
+- Returns partial results instead of failing when a site is slow (60-second time budget)
+- Treats rate-limited links (HTTP 429) and timeouts as "could not be checked", not as broken
+- REST API that returns the full audit as structured JSON, with clear error responses
+- Simple web page served by the same server
+- 69 automated tests that run offline
+
+## Technologies Used
+
+| Component | Technology |
+|---|---|
+| Programming language | Python 3.10+ |
+| Backend framework | FastAPI |
+| Web server | Uvicorn |
+| HTTP client (crawling, link checks, Gemini) | httpx |
+| HTML parsing | BeautifulSoup4 |
+| Request validation | Pydantic |
+| LLM | Google Gemini (`gemini-3.5-flash-lite`, free tier) |
+| Configuration | python-dotenv (`.env` file) |
+| Frontend | HTML, CSS, JavaScript |
+| Testing | pytest, FastAPI TestClient, httpx MockTransport |
+| Database | None (each audit is computed fresh) |
+
+## Project Architecture
+
+The application is organised in layers:
+
+1. **Interface layer:** a web page (`frontend/`) served at `/ui/`, and the REST API (`backend/app/main.py`)
+2. **Validation layer:** checks the URL is a valid public http/https address (`schemas/url_schema.py`, `crawler/fetcher.py`)
+3. **Crawler layer:** fetches pages and checks links (`crawler/site_crawler.py`, `crawler/fetcher.py`, `crawler/link_checker.py`)
+4. **Analysis layer:** one analyzer per metric, run on each page's HTML (`analyzers/`)
+5. **Scoring layer:** overall score and grouped findings, from crawler data only (`scoring/score_calculator.py`, `scoring/findings.py`)
+6. **AI layer:** Gemini turns the findings into a weekly action list; its answer is validated (`ai/recommendations.py`)
+
+### Application Flow
+
+User enters a website URL on the web page (or calls the API)
+
+↓
+
+FastAPI validates the URL (public http/https address only)
+
+↓
+
+Crawler fetches the first page and follows redirects
+
+↓
+
+Analyzers check the page: title and meta, H1, images, indexability, JavaScript content
+
+↓
+
+Link checker requests every internal link on the page and records broken ones
+
+↓
+
+Working HTML links are queued; the crawler repeats until 20 pages or 60 seconds
+
+↓
+
+Score calculator computes the overall score from the five metrics
+
+↓
+
+Findings groups problems by issue and sorts them by priority
+
+↓
+
+Gemini orders the findings and writes one action for each (at most 5)
+
+↓
+
+Audit is returned as JSON and shown on the web page
+
+## SEO Metrics and Scoring
+
+| Metric | Why it matters to the business | How it is measured | Good / bad |
+|---|---|---|---|
+| Title and meta description (mandatory) | They are the headline and text people see in Google results; they decide whether someone clicks. | `<title>` in `<head>` and `<meta name="description">`; characters counted after collapsing spaces and line breaks. | Good: title 30–60 characters, description 70–160. Bad: missing, too short or too long. |
+| Broken internal links (mandatory) | A broken link loses the visitor and wastes the search engine's crawl on dead pages. | Every internal link on the crawled pages is requested (redirects followed, 5-second timeout). | Good: zero 4xx/5xx. 429 and timeouts are "unverified", not broken. |
+| Indexability | A page with `noindex` cannot appear in search at all, so all other SEO work on it is wasted. | `noindex` or `none` in `<meta name="robots">` or `<meta name="googlebot">`, or in the X-Robots-Tag header. | Good: no noindex on pages meant to be found. Bad: noindex on a page that should rank. |
+| H1 heading | The H1 tells visitors and search engines what the page is about. | `<h1>` tags that contain text (or an image with ALT text). | Good: exactly one non-empty H1. Bad: none, empty, or more than one. |
+| Image ALT text | Brings image-search traffic, helps search engines and AI understand images, and is an accessibility requirement. | `<img>` tags without an `alt` attribute. `alt=""` counts as a decorative image (the Lighthouse/axe rule). | Good: no images missing ALT text. |
+
+### Overall Score Calculation
+
+Each metric is worth 20 points, for a total of 100.
+
+```text
+metadata = (pages where title AND meta description pass) / total pages × 20
+broken_links = 20 if there are no broken links, otherwise 0
+headings = (pages with exactly one non-empty H1) / total pages × 20
+image_alt = average ALT coverage of pages that have images × 20 (20 if no page has images)
+indexability = (pages without noindex) / total pages × 20
+overall score = metadata + broken_links + headings + image_alt + indexability
 ```
 
-`GEMINI_API_KEY` is optional. Without it (or if Gemini fails), the app still
-works and uses a rule-based action list; the response says which was used and why.
+Grades: 90–100 Excellent, 75–89 Good, 50–74 Needs Improvement, below 50 Poor.
 
-**Behind a proxy:** the app uses the standard `HTTPS_PROXY` / `HTTP_PROXY`
-environment variables for both crawling and Gemini. If your proxy needs a login,
-include it in those variables, or requests fail with `407 Proxy Authentication Required`.
+Example (basecamp.com, 20 pages): 7 + 20 + 20 + 20 + 20 = 87, Good. Unverified links, the JavaScript warning and skipped duplicates are reported but do not change the score.
 
-## Run the app
+## Project Structure
+
+```text
+ai-marketing-intelligence-assistant/
+├── backend/
+│   ├── app/
+│   │   ├── main.py                      # API endpoints, error handling, serves the web page
+│   │   ├── schemas/
+│   │   │   └── url_schema.py            # request model (URL validation)
+│   │   ├── crawler/
+│   │   │   ├── fetcher.py               # HTTP client, User-Agent, private-address checks
+│   │   │   ├── site_crawler.py          # crawl loop, duplicates, time budget
+│   │   │   └── link_checker.py          # broken / unverified links
+│   │   ├── analyzers/
+│   │   │   ├── metadata_analyzer.py     # title and meta description
+│   │   │   ├── heading_analyzer.py      # H1
+│   │   │   ├── image_analyzer.py        # image ALT text
+│   │   │   ├── indexability_analyzer.py # noindex, canonical
+│   │   │   ├── content_analyzer.py      # JavaScript-only content
+│   │   │   └── link_analyzer.py         # internal links, tracking parameters
+│   │   ├── scoring/
+│   │   │   ├── score_calculator.py      # overall score and grade
+│   │   │   └── findings.py              # problems grouped by issue
+│   │   └── ai/
+│   │       └── recommendations.py       # Gemini prompt, validation, fallback
+│   └── tests/                           # 69 automated tests (conftest.py = fake website)
+├── frontend/
+│   ├── index.html
+│   ├── app.js
+│   └── style.css
+├── .env.example
+├── pytest.ini
+├── requirements.txt
+├── README.md
+├── RESULTS.md
+├── DECISIONS.md
+└── AI_USAGE.md
+```
+
+## Installation and Setup
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/<your-username>/ai-marketing-intelligence-assistant.git
+cd ai-marketing-intelligence-assistant
+```
+
+### 2. Create a virtual environment
+
+```bash
+python3 -m venv venv
+```
+
+### 3. Activate the virtual environment
+
+For Ubuntu/Linux:
+
+```bash
+source venv/bin/activate
+```
+
+### 4. Install dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 5. Configure the Gemini API key
+
+Copy the example file and add your key (free from Google AI Studio):
+
+```bash
+cp .env.example .env
+```
+
+```env
+GEMINI_API_KEY=your_gemini_api_key_here
+```
+
+Do not commit the `.env` file; it is already listed in `.gitignore`. The key is optional: without it, the app uses the rule-based action list.
+
+### 6. Run the application
 
 ```bash
 uvicorn backend.app.main:app --reload
 ```
 
-- Web page: http://127.0.0.1:8000/ui/
-- API docs (interactive): http://127.0.0.1:8000/docs
+Open the web page:
 
-### API
-
-`POST /audit/crawl` with `{"url": "https://example.com"}`
-
-```bash
-curl -s -X POST http://127.0.0.1:8000/audit/crawl \
-  -H "Content-Type: application/json" \
-  -d '{"url": "https://basecamp.com"}'
+```text
+http://127.0.0.1:8000/ui/
 ```
 
-Response (shortened):
+Interactive API documentation:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+## Example Websites to Audit
+
+- `https://basecamp.com`: product marketing site with plain HTML pages (the site in RESULTS.md)
+- `https://zerodha.com`: product site with plain HTML pages
+- `https://youtube.com`: JavaScript-heavy site; shows duplicate handling, the JavaScript warning and partial results
+- A single-page React app: shows the "content only appears with JavaScript" warning
+
+## API Endpoints
+
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/audit/crawl` | Main endpoint: crawls the website and returns the full SEO audit as JSON |
+| GET | `/ui/` | Web page |
+| GET | `/docs` | Interactive API documentation (Swagger UI) |
+| GET | `/` | Status message and links |
+| GET | `/health` | Health check |
+| POST | `/audit/validate` | Development helper: checks a URL is valid |
+| POST | `/audit/fetch` | Development helper: fetches one page and shows the start of its HTML |
+
+Example request:
+
+```json
+{
+  "url": "https://basecamp.com"
+}
+```
+
+Example response (shortened):
 
 ```json
 {
   "pages_crawled": 20,
   "stopped_early": false,
-  "seo_score": {"overall_score": 87, "grade": "Good", "metric_scores": {"metadata": 7, "broken_links": 20, "headings": 20, "image_alt": 20, "indexability": 20}},
-  "pages": [{"url": "...", "metadata": {"title": {"value": "...", "present": true, "length": 8, "status": "FAIL", "reason": "TOO_SHORT"}, "meta_description": {...}}, "headings": {...}, "images": {...}, "indexability": {...}, "content": {...}}],
-  "broken_links": [{"url": "...", "source_page": "...", "status_code": 404}],
-  "unverified_links": [{"url": "...", "source_page": "...", "reason": "Rate limited by the website (HTTP 429)"}],
-  "duplicates_skipped": [{"url": "...", "canonical_url": "..."}],
-  "findings": [{"id": "meta_too_long", "priority": "MEDIUM", "issue": "...", "page_count": 10, "pages": ["..."]}],
-  "ai_recommendations": {"source": "gemini", "recommendations": [{"finding_id": "...", "priority": "...", "issue": "...", "pages": ["..."], "action": "..."}]}
+  "seo_score": {
+    "overall_score": 87,
+    "grade": "Good",
+    "metric_scores": {"metadata": 7, "broken_links": 20, "headings": 20, "image_alt": 20, "indexability": 20}
+  },
+  "pages": [
+    {
+      "url": "https://basecamp.com/pricing",
+      "metadata": {
+        "title": {"value": "Basecamp — Pricing", "present": true, "length": 18, "status": "FAIL", "reason": "TOO_SHORT"},
+        "meta_description": {"value": "...", "present": true, "length": 128, "status": "PASS", "reason": "OK"}
+      },
+      "headings": {"h1_count": 1, "status": "PASS", "reason": "OK"},
+      "images": {"missing_alt": 0, "alt_coverage_percentage": 100.0},
+      "indexability": {"noindex": false, "canonical_present": true},
+      "content": {"likely_needs_javascript": false}
+    }
+  ],
+  "broken_links": [],
+  "unverified_links": [],
+  "duplicates_skipped": [],
+  "findings": [
+    {"id": "meta_too_long", "priority": "MEDIUM", "issue": "Meta descriptions longer than 160 characters", "page_count": 10, "pages": ["..."]}
+  ],
+  "ai_recommendations": {
+    "source": "gemini",
+    "recommendations": [
+      {"finding_id": "meta_too_long", "priority": "MEDIUM", "issue": "...", "page_count": 10, "pages": ["..."], "action": "..."}
+    ]
+  }
 }
 ```
 
+Error responses:
+
 | Request | Response |
 |---|---|
-| Valid public URL | `200` with the audit JSON |
 | Not a URL, missing `url`, or not http/https | `422` with the validation message |
-| Private or local address (e.g. `127.0.0.1`) | `400` "Private or restricted website addresses are not allowed." |
-| Site unreachable / no HTML pages | `502` with the reason |
+| Private or local address (for example `127.0.0.1`) | `400` "Private or restricted website addresses are not allowed." |
+| Website unreachable or no HTML pages | `502` with the reason |
 | Safety-net timeout (normally not reached) | `504` |
 
-## Run the tests
+## Security and Validation
+
+- Only `http` and `https` URLs are accepted
+- Every request, including each redirect hop, is checked against private and local IP addresses, so the crawler cannot be used to reach internal systems
+- Only pages that return HTML are analysed
+- The crawler sends its own User-Agent (`AIMarketingSEOAuditBot/1.0`)
+- Limits: 20 pages per audit, 60-second time budget, 5-second timeout per link, at most 10 link checks at a time
+- The LLM's answer is validated: unknown or repeated findings are dropped, and priority, issue, pages and counts are always copied from the crawler's data
+- The web page escapes all text from websites before displaying it (no HTML injection)
+- The Gemini API key is read from `.env`, which is not committed
+
+## Automated Testing
 
 ```bash
 pytest
 ```
 
-69 tests, all offline: a fake website is served through `httpx.MockTransport`,
-so results are the same every run. They cover valid input (a full audit through
-the real endpoint), invalid input (422/400), and edge cases: exact pass-rule
-boundaries (29/30/60/61 and 69/70/160/161 characters), redirects (including to
-another domain), canonical duplicates and tracking links, HTTP 429, JavaScript-only
-pages, empty H1s, slow links and the time budget, and an LLM answer that tries
-to invent an issue or a page.
+The tests run offline: `conftest.py` serves a fake website through `httpx.MockTransport`, so results are the same on every run. They cover:
 
-## Architecture
+- Valid input: a full audit through the real endpoint, and valid URL formats
+- Invalid input: bad URL and missing URL (422), private address (400)
+- Pass-rule boundaries: titles of 29/30/60/61 and descriptions of 69/70/160/161 characters
+- Whitespace in titles, missing and empty tags
+- Broken links (404, 500) with their source page; User-Agent on link checks; HTTP 429
+- Redirects, including to another domain; the same page reached by a redirect
+- Canonical duplicates and tracking parameters
+- Empty, missing and multiple H1s; images with and without ALT text
+- noindex in meta tags and the X-Robots-Tag header
+- Pages whose content only appears with JavaScript
+- Slow links, the time budget, and the retry pass for unchecked links
+- Score calculation and grouped findings
+- An LLM answer that tries to invent an issue or a page, and an LLM answer that is not JSON
 
-```
-web page (frontend/, served at /ui/)
-        |
-        v
-POST /audit/crawl  (backend/app/main.py)
-  1. validate URL (public http/https only)
-  2. crawl_website  (crawler/site_crawler.py)
-        - fetcher.py       one HTTP client: User-Agent, redirect + private-IP checks
-        - link_checker.py  status of every internal link (5 s each, shared cache)
-        - analyzers/       per page: metadata, headings, images, indexability, content
-        Up to 20 pages, links in page order, 60 s time budget (partial results after that)
-  3. score_calculator.py   overall score from the 5 metrics (crawler data only)
-  4. findings.py           group problems by issue, sorted by priority
-  5. ai/recommendations.py Gemini picks and words up to 5 actions;
-                           priority, issue and pages are copied from the findings
-        |
-        v
-JSON response
-```
+**Current test result:** 69 passed
 
-Stack: Python, FastAPI, httpx, BeautifulSoup, Gemini (`gemini-3.5-flash-lite`,
-free tier). No database: each audit is computed fresh.
+## Known Limitations
 
-## Project structure
+- Pages built with JavaScript are read as the server sends them (no browser); they are flagged with a warning, but their other results may describe an empty page
+- At most 20 pages per audit; which pages are chosen depends on link order on the page
+- Title and description checks look at length only, not at the quality of the text
+- `robots.txt` is not read
+- The score weights all five metrics equally
+- No history: audits are not stored
 
-```
-backend/app/
-  main.py                  API endpoint, error handling, serves the web page
-  crawler/                 fetcher, site crawler, link checker
-  analyzers/               one file per metric (+ content/JavaScript check)
-  scoring/                 score calculator, findings
-  ai/recommendations.py    LLM prompt, validation, rule-based fallback
-backend/tests/             69 automated tests (conftest.py has the fake website)
-frontend/                  index.html, app.js, style.css
-```
+## Future Improvements
 
-## Known limitations
+- Render JavaScript pages with a headless browser
+- Choose pages from `sitemap.xml` and across site sections
+- Read and respect `robots.txt`
+- Weight the score by business impact
+- Store audits in a database to compare a site over time
+- Check titles and descriptions for duplicates and broken placeholders
+- Reject LLM actions whose text contains numbers other than the rule limits
 
-- Pages built with JavaScript are read as the server sends them (no browser).
-  They are flagged with a warning, but their other results may describe an empty page.
-- 20 pages and 60 seconds per audit; links found on those pages are all checked.
-- `robots.txt` is not read.
+## Author
+
+Developed by Shetty Bhavani Vara Prasad, final-year B.Tech Computer Science Engineering student at Rajiv Gandhi University of Knowledge Technologies (RGUKT), Basar, as part of the AI Marketing Intelligence Assistant assignment.
+
+## Troubleshooting
+
+1. If the web page does not show the latest changes, press **Ctrl + Shift + R** to reload it without the browser cache.
+2. If you see a JSON message instead of the web page, open `http://127.0.0.1:8000/ui/` (with `/ui/` at the end).
+3. If `pip install` fails with "externally-managed-environment", the virtual environment is not active: run `source venv/bin/activate`.
+4. If audits or `pip` fail with `407 Proxy Authentication Required`, your network uses a proxy that needs a login: set `HTTP_PROXY` and `HTTPS_PROXY` (with your username and password) in the same terminal before starting the app.
+5. If every website fails with "Could not find the website address", your network may not resolve website names directly (common behind a proxy). Try another network.
+
+If the action list says "Rule-based fallback", the reason is shown next to it (for example, a missing API key or a failed Gemini request).
+
+If an audit says it reached its time limit, the report covers only the pages it reached; links it had no time to check are listed under "Links that could not be checked".
