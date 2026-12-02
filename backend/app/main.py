@@ -1,8 +1,11 @@
 import asyncio
+import logging
+from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 
 from backend.app.schemas.url_schema import AuditRequest
@@ -17,6 +20,10 @@ from backend.app.ai.recommendations import (
 
 # Load environment variables
 load_dotenv()
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 
 # Create FastAPI application
 app = FastAPI(
@@ -43,7 +50,9 @@ app.add_middleware(
 def home():
     return {
         "message": "Welcome to AI Marketing Intelligence Assistant!",
-        "status": "running"
+        "status": "running",
+        "web_page": "/ui/",
+        "api_docs": "/docs"
     }
 
 
@@ -178,3 +187,8 @@ async def crawl_website_api(request: AuditRequest):
             status_code=500,
             detail=f"SEO audit failed: {str(error)}"
         )
+
+
+# Serve the web page from the same server: one command runs everything,
+# and the page calls the API on the same origin (no CORS needed).
+app.mount("/ui", StaticFiles(directory=FRONTEND_DIR, html=True), name="ui")

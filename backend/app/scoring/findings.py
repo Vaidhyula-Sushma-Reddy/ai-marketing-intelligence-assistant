@@ -135,7 +135,12 @@ def build_findings(pages, broken_links):
             ],
         })
 
-    # Most serious first; within a priority, the issue on most pages first.
-    findings.sort(key=lambda f: (PRIORITY_ORDER[f["priority"]], -f["page_count"]))
+    # Most serious first; within a priority, the issue on most pages first;
+    # on a tie, the order of FINDING_TYPES (so the result never depends on
+    # which page happened to be crawled first).
+    type_order = list(FINDING_TYPES)
+    findings.sort(key=lambda f: (
+        PRIORITY_ORDER[f["priority"]], -f["page_count"], type_order.index(f["id"])
+    ))
 
     return findings
