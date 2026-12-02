@@ -33,7 +33,7 @@ class FakeSite:
     routes maps a path to one of:
       ("html", body_text)          -> 200 text/html
       ("status", code)             -> that status code
-      ("redirect", "/new-path")    -> 301 to the new path
+      ("redirect", "/new-path")    -> 301 to the new path (or a full URL)
       ("file", content_type)       -> 200 with a non-HTML content type
     Every request is recorded in .requests so tests can inspect them.
     """
@@ -57,7 +57,8 @@ class FakeSite:
                 200, text=value, headers={"content-type": "text/html; charset=utf-8"}
             )
         if kind == "redirect":
-            return httpx.Response(301, headers={"location": BASE + value})
+            location = value if value.startswith("http") else BASE + value
+            return httpx.Response(301, headers={"location": location})
         if kind == "file":
             return httpx.Response(200, content=b"data", headers={"content-type": value})
         return httpx.Response(value, text="error")

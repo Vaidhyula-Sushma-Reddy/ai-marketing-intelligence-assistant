@@ -74,3 +74,20 @@ def test_www_and_bare_domain_are_the_same_site():
     )
 
     assert links == ["https://example.com/a"]
+
+
+def test_start_url_redirecting_to_another_domain_is_followed(monkeypatch):
+    # Edge case: the typed address redirects to a different domain
+    # (like twitter.com -> x.com). Links on the new domain must still count
+    # as internal; before, only the first page was crawled.
+    site = FakeSite({
+        "/": ("redirect", "https://newbrand.example/home"),
+        "/home": ("html", html_page(
+            "New Brand - Smart Home Products for Everyone",
+            '<h1>Home</h1><a href="/pricing">Pricing</a>')),
+        "/pricing": ("html", html_page("New Brand pricing plans for every team size", "<h1>Pricing</h1>")),
+    })
+
+    result = crawl(monkeypatch, site)
+
+    assert page_urls(result) == ["https://newbrand.example/home", "https://newbrand.example/pricing"]

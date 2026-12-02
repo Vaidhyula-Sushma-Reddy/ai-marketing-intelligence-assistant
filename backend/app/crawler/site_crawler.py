@@ -46,7 +46,12 @@ async def crawl_website(start_url: str, max_pages: int = 20):
     # Final URLs (after redirects) of pages already analysed.
     crawled_urls = set()
 
-    start_site = site_key(urlparse(start_url).hostname or "")
+    # Which website we are auditing. Set from the FIRST page's final URL,
+    # because the address typed in may redirect to another domain
+    # (e.g. twitter.com -> x.com, brand.com -> brand.co.in). Using the typed
+    # address meant every link on the real site looked external and only
+    # one page was crawled.
+    start_site = None
 
     pages = []
     all_broken_links = []
@@ -83,6 +88,9 @@ async def crawl_website(start_url: str, max_pages: int = 20):
                     continue
 
                 crawled_urls.add(page_url)
+
+                if start_site is None:
+                    start_site = site_key(urlparse(page_url).hostname or "")
 
                 metadata = analyze_metadata(html)
                 headings = analyze_headings(html)
