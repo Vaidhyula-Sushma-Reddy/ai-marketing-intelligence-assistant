@@ -8,7 +8,7 @@ def test_heading_analyzer():
 
     result = analyze_headings(html)
 
-    assert result["h1_count"] == 1 if "h1_count" in result else result["heading_counts"]["h1"] == 1
+    assert result["h1_count"] == 1
     assert result["status"] == "PASS"
 
 
