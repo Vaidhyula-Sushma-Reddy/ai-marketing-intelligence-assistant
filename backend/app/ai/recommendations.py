@@ -57,7 +57,10 @@ def build_prompt(findings):
         }
 
         if "broken_urls" in finding:
-            item["broken_urls"] = [
+            # Send the TOTAL count. Sending only 5 examples made Gemini write
+            # "the 5 broken links returning 500" when there were 8 (5x500, 3x404).
+            item["broken_url_count"] = len(finding["broken_urls"])
+            item["example_broken_urls"] = [
                 {"url": b["url"], "status": b["status_code"]}
                 for b in finding["broken_urls"][:5]
             ]
@@ -74,6 +77,13 @@ remove or change any number, page or issue.
 Choose up to {MAX_ACTIONS} findings to act on this week, most important first.
 Include every HIGH priority finding. For each, write one concrete action
 (1-2 sentences) a marketer could do this week.
+
+The app shows the affected pages and counts next to your action, from the
+crawler. So in the action text:
+- do NOT state how many pages, links or errors are affected
+- do NOT name or describe which pages are affected
+- you may mention the pass rules (title 30-60 characters, meta description
+  70-160 characters)
 
 Return ONLY a JSON array. Each item: {{"finding_id": "<one of the ids above>", "action": "<text>"}}
 """

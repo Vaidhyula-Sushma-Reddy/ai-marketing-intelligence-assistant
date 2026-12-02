@@ -90,3 +90,16 @@ def test_without_api_key_uses_rule_based_and_says_why(monkeypatch):
 
     assert result["source"] == "rule_based"
     assert "GEMINI_API_KEY" in result["fallback_reason"]
+
+
+def test_prompt_has_full_broken_link_count_and_forbids_llm_counts():
+    # Regression (seen on youtube.com): only 5 of 8 broken URLs were sent,
+    # and Gemini wrote "the 5 broken links returning 500". Counts must come
+    # from the crawler, not the LLM.
+    from backend.app.ai.recommendations import build_prompt
+
+    links = [broken(f"https://s.com/gone{i}", "https://s.com/") for i in range(8)]
+    prompt = build_prompt(build_findings([], links))
+
+    assert '"broken_url_count": 8' in prompt
+    assert "do NOT state how many" in prompt
