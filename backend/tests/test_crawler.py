@@ -201,3 +201,21 @@ def test_links_skipped_by_a_page_time_share_are_retried_with_time_left(monkeypat
     assert result["unverified_links"] == []
     assert result["broken_links"] == []
     assert result["stopped_early"] is False
+
+
+def test_link_that_timed_out_once_is_retried_before_reporting(monkeypatch):
+    # Seen on basecamp.com: /about answered slowly once; the cached timeout
+    # was reported as "No response within 5 seconds" on all 20 pages.
+    from backend.app.crawler import link_checker
+    monkeypatch.setattr(link_checker, "LINK_TIMEOUT_SECONDS", 0.2)
+    site = FakeSite({
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/about">a</a>')),
+        "/about": ("slow_once", 1.0),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/", time_budget=5))
+
+    assert result["unverified_links"] == []
+    assert site.fetched_paths().count("/about") >= 2   # retried

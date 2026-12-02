@@ -221,14 +221,29 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
+        // One line per URL: a footer link appears on every page, and
+        // listing it 20 times hid the other links.
+        const byUrl = new Map();
+
+        links.forEach(link => {
+            if (!byUrl.has(link.url)) {
+                byUrl.set(link.url, { reason: link.reason, pages: [] });
+            }
+            byUrl.get(link.url).pages.push(link.source_page);
+        });
+
+        const groups = [...byUrl.entries()];
+
         unverifiedContainer.innerHTML = `
-            <h3>Links that could not be checked (${links.length})</h3>
+            <h3>Links that could not be checked (${groups.length})</h3>
             <p>Not counted as broken. Check these manually.</p>
-            ${links.slice(0, 20).map(link => `
-                <p>${escapeHtml(link.url)} &mdash; ${escapeHtml(link.reason)}
-                (found on ${escapeHtml(link.source_page)})</p>
+            ${groups.slice(0, 20).map(([url, info]) => `
+                <p>${escapeHtml(url)} &mdash; ${escapeHtml(info.reason)}
+                (found on ${info.pages.length === 1
+                    ? escapeHtml(info.pages[0])
+                    : `${info.pages.length} pages, e.g. ${escapeHtml(info.pages[0])}`})</p>
             `).join("")}
-            ${links.length > 20 ? `<p>...and ${links.length - 20} more (see the JSON response).</p>` : ""}
+            ${groups.length > 20 ? `<p>...and ${groups.length - 20} more (see the JSON response).</p>` : ""}
         `;
     }
 

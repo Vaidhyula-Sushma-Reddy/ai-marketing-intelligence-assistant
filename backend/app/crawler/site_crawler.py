@@ -11,7 +11,11 @@ from backend.app.analyzers.heading_analyzer import analyze_headings
 from backend.app.analyzers.image_analyzer import analyze_images
 from backend.app.analyzers.indexability_analyzer import analyze_indexability
 from backend.app.analyzers.content_analyzer import analyze_content
-from backend.app.crawler.link_checker import TIME_LIMIT_REASON, check_internal_links
+from backend.app.crawler.link_checker import (
+    TIME_LIMIT_REASON,
+    TIMEOUT_REASON_PREFIX,
+    check_internal_links,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -245,16 +249,30 @@ async def crawl_website(start_url: str, max_pages: int = 20, time_budget: float 
         # basecamp.com: 27 links). Retry them with the time that is left.
         # Links already checked from a later page come straight from the
         # cache, so nothing is reported as "not checked" when it was.
+        #
+        # Links that timed out are retried once too: on basecamp.com one slow
+        # answer for /about (linked from every page's footer) was cached and
+        # reported as "no response" on all 20 pages.
+        def should_retry(link):
+            return (
+                link["reason"] == TIME_LIMIT_REASON
+                or link["reason"].startswith(TIMEOUT_REASON_PREFIX)
+            )
+
         retry = {}
 
         for link in all_unverified:
-            if link["reason"] == TIME_LIMIT_REASON:
+            if should_retry(link):
                 retry.setdefault(link["source_page"], []).append(link["url"])
+
+                if link["reason"].startswith(TIMEOUT_REASON_PREFIX):
+                    # Forget the cached timeout so the link is requested again.
+                    link_cache.pop(link["url"], None)
 
         if retry:
             all_unverified = [
                 link for link in all_unverified
-                if link["reason"] != TIME_LIMIT_REASON
+                if not should_retry(link)
             ]
 
             for source_page, links in retry.items():

@@ -38,6 +38,7 @@ class FakeSite:
       ("redirect", "/new-path")    -> 301 to the new path (or a full URL)
       ("file", content_type)       -> 200 with a non-HTML content type
       ("slow", seconds)            -> 200 HTML page, after a delay
+      ("slow_once", seconds)       -> like "slow" the first time, then fast
     Every request is recorded in .requests so tests can inspect them.
     """
 
@@ -62,6 +63,11 @@ class FakeSite:
         if kind == "redirect":
             location = value if value.startswith("http") else BASE + value
             return httpx.Response(301, headers={"location": location})
+        if kind == "slow_once":
+            if self.fetched_paths().count(request.url.path) > 1:
+                kind, value = "html", "ok now"
+            else:
+                kind = "slow"
         if kind == "slow":
             async def respond_later():
                 await asyncio.sleep(value)

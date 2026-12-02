@@ -14,6 +14,11 @@ LINK_TIMEOUT_SECONDS = 5.0
 
 TIME_LIMIT_REASON = "Not checked: time limit for link checks reached"
 
+# Start of the reason for a link that did not answer in time. The crawler
+# retries these once at the end: one slow moment on a busy network
+# should not mark a working link as unchecked on every page.
+TIMEOUT_REASON_PREFIX = "No response within"
+
 
 async def _request_link(client, link):
     """
@@ -42,7 +47,7 @@ async def _request_link(client, link):
             "status_code": None,
             "final_url": None,
             "content_type": None,
-            "error": f"No response within {LINK_TIMEOUT_SECONDS:g} seconds",
+            "error": f"{TIMEOUT_REASON_PREFIX} {LINK_TIMEOUT_SECONDS:g} seconds",
         }
 
     except (ValueError, httpx.HTTPError) as error:
