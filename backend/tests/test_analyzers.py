@@ -49,3 +49,19 @@ def test_internal_link_extraction():
 
     assert "https://example.com/about" in links
     assert not any("google.com" in link for link in links)
+
+def test_links_keep_page_order_so_navigation_is_crawled_first():
+    # Regression: links were sorted alphabetically, so on basecamp.com the
+    # 20-page budget ran out at /guides/... and /pricing was never audited.
+    html = """
+    <nav><a href="/pricing">Pricing</a><a href="/features">Features</a></nav>
+    <footer><a href="/about">About</a><a href="/pricing">Pricing again</a></footer>
+    """
+
+    links = extract_internal_links(html, "https://example.com/")
+
+    assert links == [
+        "https://example.com/pricing",
+        "https://example.com/features",
+        "https://example.com/about",
+    ]

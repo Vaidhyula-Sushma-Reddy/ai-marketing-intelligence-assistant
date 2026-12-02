@@ -18,7 +18,12 @@ def extract_internal_links(html: str, page_url: str):
 
     base_site = site_key(urlparse(page_url).hostname)
 
-    internal_links = set()
+    # A dict keeps links in the order they appear on the page (and removes
+    # duplicates). Navigation comes first in the HTML, so the most important
+    # pages (Pricing, Features, Sign up) are crawled before deep footer links.
+    # Sorting alphabetically meant /about.../guides used up the 20-page budget
+    # and /pricing was never audited.
+    internal_links = {}
 
     for tag in soup.find_all("a", href=True):
         href = tag["href"].strip()
@@ -40,6 +45,6 @@ def extract_internal_links(html: str, page_url: str):
                 fragment=""
             ).geturl()
 
-            internal_links.add(clean_url)
+            internal_links[clean_url] = None
 
-    return sorted(internal_links)
+    return list(internal_links)
