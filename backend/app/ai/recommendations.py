@@ -1,170 +1,162 @@
-import os
 import json
+import logging
+import os
+
 import httpx
 
 
-def create_fallback_recommendations(audit_result):
-    """Create recommendations if Gemini is unavailable."""
+logger = logging.getLogger(__name__)
 
-    recommendations = []
+# The brief asks for a SHORT list a marketer can act on this week.
+MAX_ACTIONS = 5
 
-    for page in audit_result.get("pages", []):
-        url = page["url"]
-        metadata = page["metadata"]
-
-        if metadata["title"]["status"] == "FAIL":
-            recommendations.append({
-                "priority": "HIGH",
-                "issue": "Title tag needs improvement",
-                "page": url,
-                "action": "Add a title between 30 and 60 characters."
-            })
-
-        if metadata["meta_description"]["status"] == "FAIL":
-            recommendations.append({
-                "priority": "HIGH",
-                "issue": "Meta description needs improvement",
-                "page": url,
-                "action": "Add a meta description between 70 and 160 characters."
-            })
-
-        if page["headings"]["status"] == "FAIL":
-            recommendations.append({
-                "priority": "MEDIUM",
-                "issue": "Heading structure needs improvement",
-                "page": url,
-                "action": "Add exactly one clear H1 heading."
-            })
-
-        if page["images"]["missing_alt"] > 0:
-            recommendations.append({
-                "priority": "MEDIUM",
-                "issue": "Images are missing ALT text",
-                "page": url,
-                "action": "Add meaningful ALT text to images."
-            })
-
-        if page["indexability"]["noindex"]:
-            recommendations.append({
-                "priority": "HIGH",
-                "issue": "Page has a noindex directive",
-                "page": url,
-                "action": "Review whether search engines should index this page."
-            })
-
-    for link in audit_result.get("broken_links", []):
-        recommendations.append({
-            "priority": "HIGH",
-            "issue": "Broken internal link",
-            "page": link["source_page"],
-            "action": f"Fix or remove the link: {link['url']}"
-        })
-
-    return recommendations[:10]
+GEMINI_URL = (
+    "https://generativelanguage.googleapis.com/v1beta/"
+    "models/gemini-3.5-flash-lite:generateContent"
+)
 
 
-async def generate_recommendations(audit_result):
-    """Generate prioritized SEO recommendations using Gemini."""
-
-    api_key = os.getenv("GEMINI_API_KEY")
-
-    fallback = create_fallback_recommendations(audit_result)
-
-    if not api_key:
-        return {
-            "source": "python_fallback",
-            "recommendations": fallback
-        }
-
-    summary = {
-        "seo_score": audit_result.get("seo_score"),
-        "pages": audit_result.get("pages", []),
-        "broken_links": audit_result.get("broken_links", [])
+def _to_recommendation(finding, action):
+    # Priority, issue and pages always come from the crawler's finding.
+    # Only the action text can come from the LLM.
+    return {
+        "finding_id": finding["id"],
+        "priority": finding["priority"],
+        "issue": finding["issue"],
+        "page_count": finding["page_count"],
+        "pages": finding["pages"],
+        "action": action,
     }
 
-    prompt = f"""
-You are an experienced SEO consultant.
 
-Analyze the following website SEO audit findings:
+def create_fallback_recommendations(findings, reason="LLM not used"):
+    """Rule-based action list: findings are already sorted by priority."""
+
+    return {
+        "source": "rule_based",
+        "fallback_reason": reason,
+        "recommendations": [
+            _to_recommendation(finding, finding["default_action"])
+            for finding in findings[:MAX_ACTIONS]
+        ],
+    }
+
+
+def build_prompt(findings):
+    # Send a compact summary, not every page's full JSON: fewer tokens and
+    # less material for the model to misread.
+    summary = []
+
+    for finding in findings:
+        item = {
+            "finding_id": finding["id"],
+            "priority": finding["priority"],
+            "issue": finding["issue"],
+            "pages_affected": finding["page_count"],
+            "example_pages": finding["pages"][:3],
+        }
+
+        if "broken_urls" in finding:
+            item["broken_urls"] = [
+                {"url": b["url"], "status": b["status_code"]}
+                for b in finding["broken_urls"][:5]
+            ]
+
+        summary.append(item)
+
+    return f"""You are an SEO consultant helping a marketing team plan this week's work.
+
+These findings come from a website crawler. They are facts; do not add,
+remove or change any number, page or issue.
 
 {json.dumps(summary, indent=2)}
 
-Generate up to 10 prioritized recommendations for the marketing team.
+Choose up to {MAX_ACTIONS} findings to act on this week, most important first.
+Include every HIGH priority finding. For each, write one concrete action
+(1-2 sentences) a marketer could do this week.
 
-Return ONLY a valid JSON array.
-
-Each array item must contain:
-- priority: HIGH, MEDIUM, or LOW
-- issue: short description of the SEO problem
-- page: affected page URL
-- action: specific action the marketing team should take
-
-Rules:
-1. Use only the supplied audit findings.
-2. Do not invent problems.
-3. Prioritize serious SEO problems first.
-4. Give practical actions that can be completed by a marketing team.
-5. Do not calculate or modify the SEO score.
-6. If there are no problems, return an empty array.
+Return ONLY a JSON array. Each item: {{"finding_id": "<one of the ids above>", "action": "<text>"}}
 """
 
-    api_url = (
-        "https://generativelanguage.googleapis.com/v1beta/"
-        "models/gemini-3.5-flash-lite:generateContent"
-    )
 
+def parse_llm_actions(text, findings):
+    """
+    Validate the LLM's answer against the crawler's findings.
+    Unknown or repeated finding_ids are dropped, so the LLM cannot
+    invent an issue or a page.
+    """
+
+    by_id = {finding["id"]: finding for finding in findings}
+
+    items = json.loads(text)
+
+    if not isinstance(items, list):
+        raise ValueError("LLM did not return a JSON array.")
+
+    recommendations = []
+    used = set()
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+
+        finding_id = item.get("finding_id")
+        action = item.get("action")
+
+        if finding_id not in by_id or finding_id in used:
+            continue
+
+        if not isinstance(action, str) or not action.strip():
+            continue
+
+        used.add(finding_id)
+        recommendations.append(_to_recommendation(by_id[finding_id], action.strip()[:500]))
+
+        if len(recommendations) == MAX_ACTIONS:
+            break
+
+    if not recommendations:
+        raise ValueError("LLM returned no usable actions.")
+
+    return recommendations
+
+
+async def generate_recommendations(findings):
+    """Prioritised action list from Gemini, or the rule-based fallback."""
+
+    if not findings:
+        return {"source": "rule_based", "fallback_reason": "No issues found", "recommendations": []}
+
+    api_key = os.getenv("GEMINI_API_KEY")
+
+    if not api_key:
+        return create_fallback_recommendations(findings, "GEMINI_API_KEY is not set")
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
-                api_url,
-                headers={
-                    "x-goog-api-key": api_key
-                },
+                GEMINI_URL,
+                headers={"x-goog-api-key": api_key},
                 json={
-                    "contents": [
-                        {
-                            "parts": [
-                                {"text": prompt}
-                            ]
-                        }
-                    ],
-                    "generationConfig": {
-                        "responseMimeType": "application/json"
-                    }
-                }
+                    "contents": [{"parts": [{"text": build_prompt(findings)}]}],
+                    "generationConfig": {"responseMimeType": "application/json"},
+                },
             )
 
             response.raise_for_status()
 
-            data = response.json()
-
-            ai_text = data["candidates"][0]["content"]["parts"][0]["text"]
-
-            recommendations = json.loads(ai_text)
-
-            if not isinstance(recommendations, list):
-                raise ValueError("Gemini returned an invalid response.")
-
-            valid_recommendations = []
-
-            for item in recommendations[:10]:
-                if (
-                    isinstance(item, dict)
-                    and item.get("priority") in ["HIGH", "MEDIUM", "LOW"]
-                    and isinstance(item.get("issue"), str)
-                    and isinstance(item.get("page"), str)
-                    and isinstance(item.get("action"), str)
-                ):
-                    valid_recommendations.append(item)
+            parts = response.json()["candidates"][0]["content"]["parts"]
+            # Skip "thought" parts some Gemini models can return.
+            text = "".join(part.get("text", "") for part in parts if not part.get("thought"))
 
             return {
                 "source": "gemini",
-                "recommendations": valid_recommendations
+                "recommendations": parse_llm_actions(text, findings),
             }
 
-    except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError):
-        return {
-            "source": "python_fallback",
-            "recommendations": fallback
-        }
+    except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as error:
+        # Never fail the audit because of the LLM; say why it was not used.
+        logger.warning("Gemini failed, using rule-based actions: %r", error)
+        return create_fallback_recommendations(
+            findings, f"Gemini request failed: {type(error).__name__}"
+        )

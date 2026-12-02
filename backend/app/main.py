@@ -9,6 +9,7 @@ from backend.app.schemas.url_schema import AuditRequest
 from backend.app.crawler.fetcher import fetch_page, validate_public_url
 from backend.app.crawler.site_crawler import crawl_website
 from backend.app.scoring.score_calculator import calculate_seo_score
+from backend.app.scoring.findings import build_findings
 from backend.app.ai.recommendations import (
     generate_recommendations,
     create_fallback_recommendations
@@ -127,16 +128,25 @@ async def crawl_website_api(request: AuditRequest):
 
         result["seo_score"] = score
 
-        # Step 4: Generate AI recommendations
+        # Step 4: Group problems by issue (crawler data only)
+        findings = build_findings(
+            result["pages"],
+            result["broken_links"]
+        )
+
+        result["findings"] = findings
+
+        # Step 5: LLM turns the findings into a short action list
         try:
             ai_result = await asyncio.wait_for(
-                generate_recommendations(result),
+                generate_recommendations(findings),
                 timeout=30
             )
 
-        except Exception:
-            # Use fallback recommendations if AI fails
-            ai_result = create_fallback_recommendations(result)
+        except asyncio.TimeoutError:
+            ai_result = create_fallback_recommendations(
+                findings, "Gemini timed out"
+            )
 
         result["ai_recommendations"] = ai_result
 

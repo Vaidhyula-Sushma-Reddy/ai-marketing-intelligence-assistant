@@ -1,0 +1,92 @@
+import asyncio
+import json
+
+import pytest
+
+from backend.app.ai.recommendations import (
+    MAX_ACTIONS,
+    create_fallback_recommendations,
+    generate_recommendations,
+    parse_llm_actions,
+)
+from backend.app.scoring.findings import build_findings
+
+
+def make_page(url, title="OK", meta="OK", h1="OK", missing_alt=0, noindex=False):
+    return {
+        "url": url,
+        "metadata": {"title": {"reason": title}, "meta_description": {"reason": meta}},
+        "headings": {"reason": h1},
+        "images": {"missing_alt": missing_alt},
+        "indexability": {"noindex": noindex},
+    }
+
+
+def broken(url, source, status=404):
+    return {"url": url, "source_page": source, "status_code": status}
+
+
+def test_findings_group_pages_by_issue_and_sort_by_priority():
+    pages = [make_page(f"https://s.com/{i}", meta="TOO_SHORT") for i in range(8)]
+    pages.append(make_page("https://s.com/x", missing_alt=2))
+
+    findings = build_findings(pages, [broken("https://s.com/404", "https://s.com/0")])
+
+    assert [f["id"] for f in findings] == ["broken_links", "meta_too_short", "images_missing_alt"]
+    assert findings[1]["page_count"] == 8
+
+
+def test_same_broken_url_on_many_pages_is_one_finding():
+    links = [broken("https://s.com/old", f"https://s.com/{i}") for i in range(5)]
+
+    finding = build_findings([], links)[0]
+
+    assert len(finding["broken_urls"]) == 1
+    assert len(finding["broken_urls"][0]["found_on"]) == 5
+
+
+def test_fallback_keeps_broken_links_when_many_pages_fail():
+    # Regression (bug #7): per-page items were added first and the list was
+    # cut at 10, so broken links (HIGH priority) were dropped.
+    pages = [make_page(f"https://s.com/{i}", title="TOO_SHORT", meta="MISSING", h1="MULTIPLE")
+             for i in range(20)]
+    findings = build_findings(pages, [broken("https://s.com/404", "https://s.com/0")])
+
+    result = create_fallback_recommendations(findings)
+    ids = [r["finding_id"] for r in result["recommendations"]]
+
+    assert "broken_links" in ids
+    assert len(ids) <= MAX_ACTIONS
+    assert len(ids) == len(set(ids))  # no duplicates
+
+
+def test_llm_cannot_invent_findings_or_pages():
+    findings = build_findings([make_page("https://s.com/a", meta="MISSING")], [])
+    llm_text = json.dumps([
+        {"finding_id": "made_up_issue", "action": "Do something"},
+        {"finding_id": "meta_missing", "action": "Write descriptions", "pages": ["https://evil.com"]},
+        {"finding_id": "meta_missing", "action": "Duplicate"},
+    ])
+
+    recommendations = parse_llm_actions(llm_text, findings)
+
+    assert len(recommendations) == 1
+    assert recommendations[0]["pages"] == ["https://s.com/a"]   # from the crawler, not the LLM
+    assert recommendations[0]["action"] == "Write descriptions"
+
+
+def test_llm_garbage_raises_so_fallback_is_used():
+    findings = build_findings([make_page("https://s.com/a", meta="MISSING")], [])
+
+    with pytest.raises(ValueError):
+        parse_llm_actions("Sure! Here are some tips...", findings)
+
+
+def test_without_api_key_uses_rule_based_and_says_why(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    findings = build_findings([make_page("https://s.com/a", meta="MISSING")], [])
+
+    result = asyncio.run(generate_recommendations(findings))
+
+    assert result["source"] == "rule_based"
+    assert "GEMINI_API_KEY" in result["fallback_reason"]
