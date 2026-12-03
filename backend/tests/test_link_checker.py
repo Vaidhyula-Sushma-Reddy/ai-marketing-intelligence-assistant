@@ -80,3 +80,15 @@ def test_links_not_checked_before_deadline_are_unverified():
     assert result["broken_links"] == []
     assert [link["url"] for link in result["unverified_links"]] == [BASE + "/slow"]
     assert "time limit" in result["unverified_links"][0]["reason"]
+
+
+def test_unverified_links_say_whether_they_are_file_downloads(monkeypatch):
+    # The web page sums up unchecked downloads in one line instead of
+    # listing thousands of .tgz files (seen on python.org).
+    monkeypatch.setattr(link_checker, "RATE_LIMIT_RETRY_SECONDS", 0)
+    site = FakeSite({"/busy": ("status", 429), "/ftp/Python-3.13.1.tgz": ("status", 429)})
+
+    result = check(site, ["/busy", "/ftp/Python-3.13.1.tgz"])
+
+    flags = {link["url"]: link["file_download"] for link in result["unverified_links"]}
+    assert flags == {BASE + "/busy": False, BASE + "/ftp/Python-3.13.1.tgz": True}

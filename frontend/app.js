@@ -227,11 +227,16 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
+        // File downloads (.tgz, .zip, .pdf ...) are summed up in one line:
+        // python.org left 3,500 unchecked tarballs, which hid the page links.
+        const files = new Set(links.filter(link => link.file_download).map(link => link.url));
+        const pageLinks = links.filter(link => !link.file_download);
+
         // One line per URL: a footer link appears on every page, and
         // listing it 20 times hid the other links.
         const byUrl = new Map();
 
-        links.forEach(link => {
+        pageLinks.forEach(link => {
             if (!byUrl.has(link.url)) {
                 byUrl.set(link.url, { reason: link.reason, pages: [] });
             }
@@ -241,8 +246,12 @@ document.addEventListener("DOMContentLoaded", () => {
         const groups = [...byUrl.entries()];
 
         unverifiedContainer.innerHTML = `
-            <h3>Links that could not be checked (${groups.length})</h3>
+            <h3>Links that could not be checked (${groups.length + files.size})</h3>
             <p>Not counted as broken. Check these manually.</p>
+            ${files.size > 0
+                ? `<p><strong>${files.size} file downloads</strong> (for example ${escapeHtml([...files][0])})
+                   were not checked; they are listed in the JSON response.</p>`
+                : ""}
             ${groups.slice(0, 20).map(([url, info]) => `
                 <p>${escapeHtml(url)} &mdash; ${escapeHtml(info.reason)}
                 (found on ${info.pages.length === 1

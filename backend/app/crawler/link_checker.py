@@ -1,6 +1,7 @@
 import asyncio
 import httpx
 
+from backend.app.analyzers.link_analyzer import looks_like_file
 from backend.app.crawler.fetcher import make_client
 
 
@@ -132,6 +133,7 @@ async def check_internal_links(
             unverified_links.append({
                 "url": link,
                 "source_page": source_page,
+                "file_download": looks_like_file(link),
                 "reason": TIME_LIMIT_REASON
             })
 
@@ -139,6 +141,7 @@ async def check_internal_links(
             unverified_links.append({
                 "url": link,
                 "source_page": source_page,
+                "file_download": looks_like_file(link),
                 "reason": result["error"]
             })
 
@@ -146,6 +149,7 @@ async def check_internal_links(
             unverified_links.append({
                 "url": link,
                 "source_page": source_page,
+                "file_download": looks_like_file(link),
                 "reason": "Rate limited by the website (HTTP 429)"
             })
 

@@ -103,3 +103,24 @@ def test_prompt_has_full_broken_link_count_and_forbids_llm_counts():
 
     assert '"broken_url_count": 8' in prompt
     assert "do NOT state how many" in prompt
+
+
+def test_gemini_error_status_is_shown_in_the_fallback_reason(monkeypatch):
+    # Seen on a python.org run: the page only said "Gemini request failed:
+    # HTTPStatusError", which doesn't tell the user to wait or fix the key.
+    import httpx
+    from backend.app.ai import recommendations
+
+    real_client = httpx.AsyncClient
+    quota_exceeded = httpx.MockTransport(lambda request: httpx.Response(429, json={"error": "quota"}))
+    monkeypatch.setattr(recommendations.httpx, "AsyncClient",
+                        lambda **options: real_client(transport=quota_exceeded, **options))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    findings = build_findings([make_page("https://s.com/a", meta="MISSING")], [])
+
+    result = asyncio.run(generate_recommendations(findings))
+
+    assert result["source"] == "rule_based"
+    assert result["fallback_reason"].startswith("Gemini returned HTTP 429")
+    assert "quota" in result["fallback_reason"]
+    assert result["recommendations"][0]["finding_id"] == "meta_missing"

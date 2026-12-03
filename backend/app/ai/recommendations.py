@@ -10,6 +10,17 @@ logger = logging.getLogger(__name__)
 # The brief asks for a SHORT list a marketer can act on this week.
 MAX_ACTIONS = 5
 
+# What a Gemini error status usually means, shown with the fallback list.
+GEMINI_STATUS_HINTS = {
+    400: " (request rejected: check the model name)",
+    401: " (API key not valid)",
+    403: " (API key not allowed to use this model)",
+    404: " (model not found: check the model name)",
+    429: " (rate limit or daily free-tier quota reached: try again later)",
+    500: " (Gemini server error: try again)",
+    503: " (Gemini is overloaded: try again)",
+}
+
 GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/"
     "models/gemini-3.5-flash-lite:generateContent"
@@ -163,6 +174,15 @@ async def generate_recommendations(findings):
                 "source": "gemini",
                 "recommendations": parse_llm_actions(text, findings),
             }
+
+    except httpx.HTTPStatusError as error:
+        # Gemini answered with an error status. Say which one, so the user
+        # knows whether to wait (quota) or fix the key or model name.
+        status = error.response.status_code
+        logger.warning("Gemini returned HTTP %s: %s", status, error.response.text[:300])
+        return create_fallback_recommendations(
+            findings, f"Gemini returned HTTP {status}{GEMINI_STATUS_HINTS.get(status, '')}"
+        )
 
     except (httpx.HTTPError, KeyError, IndexError, ValueError, TypeError) as error:
         # Never fail the audit because of the LLM; say why it was not used.
