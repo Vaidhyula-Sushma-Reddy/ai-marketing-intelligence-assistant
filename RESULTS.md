@@ -88,7 +88,7 @@ Title rule: 30–60 characters. Meta description rule: 70–160 characters. All 
 |---|---|---|---|
 | python.org | 100 (page limit and time limit reached) | 50.22 Needs Improvement | 1 broken link (on `/psf/grants/`) costs all 20 broken-link points. 97 pages have descriptions under 70 characters. Only 52 pages have exactly one H1; the homepage has five. |
 | books.toscrape.com | 100 of more than 1,000 | 80 Good | No page passes metadata: 54 have no meta description, and the 46 book pages put the whole book blurb (up to 3,411 characters) in it. `/` and `/index.html` are the same page under two addresses. |
-| worker-pay-book.vercel.app (my React app) | 1 | 60 Needs Improvement | The server sends an empty page that React fills in. There are 0 characters of text, no H1 and no links to follow, so the app shows the JavaScript warning. A static `<h1>`, text and a longer title in `index.html` would fix it. |
+| worker-pay-book.vercel.app | 1 | 60 Needs Improvement | The server sends an empty page that React fills in. There are 0 characters of text, no H1 and no links to follow, so the app shows the JavaScript warning. A static `<h1>`, text and a longer title in `index.html` would fix it. |
 
 ## Sites that found bugs in the app
 

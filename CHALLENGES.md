@@ -31,7 +31,7 @@ Every fix is its own commit; the commit message explains the problem in more det
 | 11 | A 29-character title was measured as 39 and passed | Test page with a title split over two lines | Collapse whitespace before counting; tests at 29/30/60/61 and 69/70/160/161 | Measure title/description length after collapsing whitespace |
 | 12 | noindex was missed (`content="none"`, googlebot tag, HTTP header) | Test page with `robots="none"` | Parse every directive in meta tags and the `X-Robots-Tag` header | Detect all noindex signals |
 | 13 | An empty `<h1></h1>` passed | Test page | An H1 must contain text (or an image with ALT text) | Fail empty H1 headings |
-| 14 | Pages built with JavaScript were reported as "missing H1, no images"; the first detector then flagged almost every short page | youtube.com and my own React app; crawler-test.com | Flag a page only when it is short AND shows a sign that JavaScript builds it (almost no text, an empty `#root`/`#app`, or a large data script); a note and a finding (an AI-search signal) | Flag pages whose content only appears with JavaScript; Flag JavaScript pages only when there is a sign JavaScript builds them |
+| 14 | Pages built with JavaScript were reported as "missing H1, no images"; the first detector then flagged almost every short page | youtube.com and a React app; crawler-test.com | Flag a page only when it is short AND shows a sign that JavaScript builds it (almost no text, an empty `#root`/`#app`, or a large data script); a note and a finding (an AI-search signal) | Flag pages whose content only appears with JavaScript; Flag JavaScript pages only when there is a sign JavaScript builds them |
 
 ## Reliability on slow sites and networks
 
