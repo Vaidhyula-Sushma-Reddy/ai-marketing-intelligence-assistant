@@ -150,6 +150,15 @@ button:disabled {
     padding: 8px 12px;
 }
 
+/* Information, not a problem: how much of the site was audited. */
+.note {
+    background: #e8f6ec;
+    border-left: 4px solid #2e9e5b;
+    color: #1d5e36;
+    margin: 6px 0;
+    padding: 8px 12px;
+}
+
 .progress-box progress {
     width: 100%;
     height: 10px;

@@ -105,16 +105,13 @@ document.addEventListener("DOMContentLoaded", () => {
             <p>Pages crawled: ${escapeHtml(pagesCount)}</p>
 
             ${pageLimitReached
-                ? `<p class="warning">This website has more pages than the ${escapeHtml(maxPages)}-page
-                   limit. The audit covers the first ${escapeHtml(pagesCount)} pages it found by
-                   following links from the start page, so the score describes those pages,
-                   not the whole site.</p>`
+                ? `<p class="note">&#8505; Large website: the first ${escapeHtml(pagesCount)} pages were audited
+                   (limit ${escapeHtml(maxPages)}).</p>`
                 : ""}
 
             ${stoppedEarly
-                ? `<p class="warning">The audit reached its ${escapeHtml(timeBudget)}-second time limit
-                   before finishing. It covers only the pages below, and links it had no time to
-                   check are listed under "Links that could not be checked".</p>`
+                ? `<p class="note">&#8505; Time limit of ${escapeHtml(timeBudget)} seconds reached. Links not
+                   checked in time are listed under "Links that could not be checked".</p>`
                 : ""}
 
             ${duplicatesSkipped > 0
