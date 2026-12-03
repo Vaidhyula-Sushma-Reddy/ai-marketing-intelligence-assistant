@@ -160,12 +160,8 @@ document.addEventListener("DOMContentLoaded", () => {
                     <h3>${escapeHtml(page.url)}</h3>
 
                     ${content.likely_needs_javascript ? `
-                        <p class="warning">
-                            &#9888; This page's content seems to be added by JavaScript
-                            (only ${escapeHtml(content.visible_text_length)} characters of text in the HTML).
-                            The crawler does not run JavaScript, so the results below may describe
-                            an empty page rather than what visitors see.
-                        </p>
+                        <p class="note">&#8505; Content loaded by JavaScript: the crawler saw only
+                            ${escapeHtml(content.visible_text_length)} characters of text on this page.</p>
                     ` : ""}
 
                     <p>

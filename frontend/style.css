@@ -144,12 +144,6 @@ button:disabled {
     text-transform: capitalize;
 }
 
-.warning {
-    background: #fff4e0;
-    border-left: 4px solid #e0a000;
-    padding: 8px 12px;
-}
-
 /* Information, not a problem: how much of the site was audited. */
 .note {
     background: #e8f6ec;
