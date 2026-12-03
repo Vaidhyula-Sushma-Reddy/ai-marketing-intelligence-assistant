@@ -274,9 +274,12 @@ async def crawl_website_api(request: AuditRequest):
 
 
 # Same audit, streamed as Server-Sent Events, so the web page can show what
-# is happening during the 10-60 seconds an audit takes:
-#   event: progress  {"stage": "crawling", "url": ..., "pages_done": 4, "max_pages": 20}
-#   event: progress  {"stage": "rechecking_links" | "scoring" | "writing_actions", ...}
+# is happening during the seconds (up to 120 by default) an audit takes:
+#   event: progress  {"stage": "crawling", "url": ..., "pages_done": 4, "max_pages": 100}
+#   event: progress  {"stage": "page_done", "page": {...}, "pages_crawled": 5}
+#   event: progress  {"stage": "pages_done", "pages": [...], "pages_crawled": 100}
+#   event: progress  {"stage": "checking_links", "checked": 376, "total": 5150}
+#   event: progress  {"stage": "rechecking_links" | "scoring" | "writing_actions"}
 #   event: result    the same JSON as /audit/crawl
 #   event: error     {"status": 502, "detail": "..."}
 # Only progress is streamed. The LLM's action list is sent inside the final
