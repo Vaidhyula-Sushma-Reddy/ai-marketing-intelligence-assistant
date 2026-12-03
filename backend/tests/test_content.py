@@ -43,3 +43,32 @@ def test_flagged_page_becomes_a_finding():
     }
 
     assert [f["id"] for f in build_findings([page], [])] == ["needs_javascript"]
+
+
+def test_short_plain_page_with_only_a_tag_manager_is_not_flagged():
+    # Seen on crawler-test.com: short, plain HTML test pages with only a
+    # Google Tag Manager snippet were all flagged as JavaScript pages.
+    page = (
+        "<html><head><script>(function(w,d,s,l,i){w[l]=w[l]||[];"
+        "w[l].push({'gtm.start':new Date().getTime()});})"
+        "(window,document,'script','dataLayer','GTM-XXXX');</script></head>"
+        "<body><a href='/'>Crawler Test two point oh!</a><h1>Duplicate title</h1>"
+        "<p>NDi0wOkT20ZUeAnIVb66</p>"
+        "<noscript><iframe src='https://www.googletagmanager.com/ns.html'></iframe></noscript>"
+        "</body></html>"
+    )
+
+    assert analyze_content(page)["likely_needs_javascript"] is False
+
+
+def test_short_page_whose_data_is_in_an_inline_script_is_flagged():
+    # Like quotes.toscrape.com/js/: the quotes are a JavaScript array that
+    # a script writes into the page, so the HTML has only the header.
+    data = '{"text": "A quote that only JavaScript puts on the page.", "author": "Someone"},' * 40
+    page = (
+        "<html><body><h1>Quotes to Scrape</h1>"
+        f"<script>var data = [{data}]; for (var q of data) document.write(q.text);</script>"
+        "</body></html>"
+    )
+
+    assert analyze_content(page)["likely_needs_javascript"] is True
