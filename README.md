@@ -9,7 +9,7 @@ Related documents:
 - [RESULTS.md](RESULTS.md): the website I audited (basecamp.com), why I chose it, and the full report
 - [DECISIONS.md](DECISIONS.md): assumptions, unclear parts of the brief, and choices to revisit
 - [AI_USAGE.md](AI_USAGE.md): how I used AI tools, where they were wrong, and how I caught it
-
+- [CHALLENGES.md](CHALLENGES.md): most prominent problems i faced while doing this project
 ## Features
 
 - Crawls up to 20 pages of a website, following links in the order they appear on the page (navigation first)
@@ -387,7 +387,7 @@ The tests run offline: `conftest.py` serves a fake website through `httpx.MockTr
 - Score calculation and grouped findings
 - An LLM answer that tries to invent an issue or a page, and an LLM answer that is not JSON
 
-**Current test result:** 69 passed
+**Current test result:** 77 passed
 
 ## Known Limitations
 
@@ -410,7 +410,7 @@ The tests run offline: `conftest.py` serves a fake website through `httpx.MockTr
 
 ## Author
 
-Developed by Shetty Bhavani Vara Prasad, final-year B.Tech Computer Science Engineering student at Rajiv Gandhi University of Knowledge Technologies (RGUKT), Basar, as part of the AI Marketing Intelligence Assistant assignment.
+Developed by Vaidhyula Sushma Reddy, final-year B.Tech Computer Science Engineering student at Rajiv Gandhi University of Knowledge Technologies (RGUKT), Basar, as part of the AI Marketing Intelligence Assistant assignment.
 
 ## Troubleshooting
 
