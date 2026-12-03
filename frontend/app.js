@@ -24,6 +24,18 @@ document.addEventListener("DOMContentLoaded", () => {
         return n === 1 ? "1 page" : `${n} pages`;
     }
 
+    // Very long titles or descriptions (some pages put a whole article in
+    // the meta description) are shortened on screen. The character count
+    // shown next to them is always the full length.
+    const MAX_SHOWN_CHARS = 300;
+
+    function shortText(value) {
+        const text = String(value);
+        return text.length > MAX_SHOWN_CHARS
+            ? `${text.slice(0, MAX_SHOWN_CHARS)}… (shortened here)`
+            : text;
+    }
+
     const form = document.getElementById("audit-form");
     const urlInput = document.getElementById("website-url");
     const button = document.getElementById("audit-button");
@@ -79,7 +91,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
 
     // Display SEO score
-    function displayScore(score, pagesCount, duplicatesSkipped, stoppedEarly, timeBudget) {
+    function displayScore(score, pagesCount, duplicatesSkipped, stoppedEarly, timeBudget,
+                          pageLimitReached, maxPages) {
 
         scoreContainer.innerHTML = `
 
@@ -90,6 +103,13 @@ document.addEventListener("DOMContentLoaded", () => {
             <p>Grade: ${escapeHtml(score.grade)}</p>
 
             <p>Pages crawled: ${escapeHtml(pagesCount)}</p>
+
+            ${pageLimitReached
+                ? `<p class="warning">This website has more pages than the ${escapeHtml(maxPages)}-page
+                   limit. The audit covers the first ${escapeHtml(pagesCount)} pages it found by
+                   following links from the start page, so the score describes those pages,
+                   not the whole site.</p>`
+                : ""}
 
             ${stoppedEarly
                 ? `<p class="warning">The audit reached its ${escapeHtml(timeBudget)}-second time limit
@@ -156,7 +176,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         ${escapeHtml(title.status || "N/A")}
                         ${title.reason && title.reason !== "OK" ? `(${escapeHtml(title.reason)})` : ""}
                         &middot; ${escapeHtml(title.length ?? 0)} characters
-                        <br><em>${escapeHtml(title.value || "(no title)")}</em>
+                        <br><em>${escapeHtml(title.value ? shortText(title.value) : "(no title)")}</em>
                     </p>
 
                     <p>
@@ -164,7 +184,7 @@ document.addEventListener("DOMContentLoaded", () => {
                         ${escapeHtml(description.status || "N/A")}
                         ${description.reason && description.reason !== "OK" ? `(${escapeHtml(description.reason)})` : ""}
                         &middot; ${escapeHtml(description.length ?? 0)} characters
-                        <br><em>${escapeHtml(description.value || "(no meta description)")}</em>
+                        <br><em>${escapeHtml(description.value ? shortText(description.value) : "(no meta description)")}</em>
                     </p>
 
                     <p>
@@ -506,7 +526,9 @@ document.addEventListener("DOMContentLoaded", () => {
             data.pages_crawled ?? data.pages.length,
             (data.duplicates_skipped || []).length,
             data.stopped_early,
-            data.time_budget_seconds
+            data.time_budget_seconds,
+            data.page_limit_reached,
+            data.max_pages
         );
 
         displayPages(data.pages);
