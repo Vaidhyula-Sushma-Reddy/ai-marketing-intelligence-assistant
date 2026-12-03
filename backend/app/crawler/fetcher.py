@@ -14,6 +14,10 @@ USER_AGENT = "AIMarketingSEOAuditBot/1.0"
 MAX_PAGE_BYTES = 5 * 1024 * 1024
 
 
+class NotHTMLError(ValueError):
+    """The URL answered, but not with an HTML page (a PDF, an image, a file)."""
+
+
 def validate_public_url(url: str):
     """
     Allow only HTTP/HTTPS URLs pointing to public IP addresses.
@@ -87,7 +91,7 @@ async def fetch_page(url: str, client: httpx.AsyncClient = None):
         content_type = response.headers.get("content-type", "")
 
         if "text/html" not in content_type.lower():
-            raise ValueError(
+            raise NotHTMLError(
                 "The website did not return HTML content."
             )
 

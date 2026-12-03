@@ -1,4 +1,5 @@
 import asyncio
+import os
 import json
 import logging
 from pathlib import Path
@@ -104,6 +105,30 @@ async def fetch_website(request: AuditRequest):
         )
 
 
+DEFAULT_TIME_BUDGET = 60.0
+
+
+def audit_time_budget():
+    """
+    Seconds an audit may take: AUDIT_TIME_BUDGET from the environment, or
+    60 by default. 0 (or less) = no time limit, for slow networks where a
+    complete audit matters more than waiting.
+    """
+
+    value = os.getenv("AUDIT_TIME_BUDGET", "").strip()
+
+    if not value:
+        return DEFAULT_TIME_BUDGET
+
+    try:
+        seconds = float(value)
+    except ValueError:
+        logger.warning("Ignoring AUDIT_TIME_BUDGET=%r: not a number", value)
+        return DEFAULT_TIME_BUDGET
+
+    return seconds if seconds > 0 else None
+
+
 async def run_audit(url: str, progress=None):
     """
     The whole audit, shared by /audit/crawl (one JSON answer) and
@@ -122,17 +147,19 @@ async def run_audit(url: str, progress=None):
         # got a misleading 502 "could not crawl".)
         await asyncio.to_thread(validate_public_url, url)
 
-        # Step 1: Crawl website
+        # Step 1: Crawl website. The crawler stops after the time budget
+        # (60 s by default) and returns partial results. The wait_for is only
+        # a safety net, a minute beyond the budget; no budget, no net.
+        budget = audit_time_budget()
+
         result = await asyncio.wait_for(
             crawl_website(
                 url,
                 max_pages=20,
-                time_budget=60,
+                time_budget=budget,
                 on_progress=progress
             ),
-            # Safety net only: the crawler itself stops after ~60 s and
-            # returns partial results, so this should not normally fire.
-            timeout=120
+            timeout=None if budget is None else budget + 60
         )
 
         # Step 2: Check whether any pages were crawled

@@ -38,19 +38,31 @@ class FakeSite:
       ("redirect", "/new-path")    -> 301 to the new path (or a full URL)
       ("file", content_type)       -> 200 with a non-HTML content type
       ("slow", seconds)            -> 200 HTML page, after a delay
-      ("slow_once", seconds)       -> like "slow" the first time, then fast
+      ("timeout_once", None)       -> a timeout on the first request, then a page
       ("slow_file", seconds)       -> a file download (not HTML), after a delay
     Every request is recorded in .requests so tests can inspect them.
     """
 
-    def __init__(self, routes, blocked_agents=()):
+    def __init__(self, routes, blocked_agents=(), latency=0.0):
         self.routes = routes
         self.blocked_agents = blocked_agents
+        # Seconds added to every answer, like a slow network or proxy.
+        self.latency = latency
         self.requests = []
 
     def handler(self, request: httpx.Request):
         self.requests.append(request)
 
+        if self.latency:
+            async def answer_later():
+                await asyncio.sleep(self.latency)
+                answer = self.respond(request)
+                return await answer if asyncio.iscoroutine(answer) else answer
+            return answer_later()
+
+        return self.respond(request)
+
+    def respond(self, request: httpx.Request):
         agent = request.headers.get("user-agent", "")
         if any(agent.startswith(blocked) for blocked in self.blocked_agents):
             return httpx.Response(403, text="bots not allowed")
@@ -64,11 +76,11 @@ class FakeSite:
         if kind == "redirect":
             location = value if value.startswith("http") else BASE + value
             return httpx.Response(301, headers={"location": location})
-        if kind == "slow_once":
-            if self.fetched_paths().count(request.url.path) > 1:
-                kind, value = "html", "ok now"
-            else:
-                kind = "slow"
+        if kind == "timeout_once":
+            # MockTransport ignores timeouts, so raise one ourselves.
+            if self.fetched_paths().count(request.url.path) == 1:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(200, text="ok now", headers={"content-type": "text/html"})
         if kind == "slow_file":
             async def file_later():
                 await asyncio.sleep(value)

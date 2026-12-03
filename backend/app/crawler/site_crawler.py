@@ -4,7 +4,9 @@ import logging
 from collections import deque
 from urllib.parse import urljoin, urlparse
 
-from backend.app.crawler.fetcher import fetch_page, make_client
+import httpx
+
+from backend.app.crawler.fetcher import NotHTMLError, fetch_page, make_client
 from backend.app.analyzers.link_analyzer import (
     clean_url,
     extract_internal_links,
@@ -19,39 +21,29 @@ from backend.app.analyzers.content_analyzer import analyze_content
 from backend.app.crawler.link_checker import (
     TIME_LIMIT_REASON,
     TIMEOUT_REASON_PREFIX,
-    check_internal_links,
+    classify_links,
+    fill_link_cache,
 )
 
 
 logger = logging.getLogger(__name__)
 
-# Link checks for ONE page may use at most this share of the time budget
-# (but at least PAGE_LINK_CHECK_MIN_SECONDS). Otherwise one page with
-# hundreds of slow links uses the whole budget and no other page is audited.
-PAGE_LINK_CHECK_SHARE = 0.25
-PAGE_LINK_CHECK_MIN_SECONDS = 5.0
+# Pages fetched at the same time while crawling.
+PAGE_FETCH_CONCURRENCY = 5
+
+# Link checks at the same time, after the crawl.
+LINK_CHECK_CONCURRENCY = 10
 
 
-def _is_crawlable(check_result, start_site):
-    """
-    Should a checked link be queued as a page to analyse?
-    Only working HTML pages on the same site. Broken links, PDFs/images and
-    links that redirect to another site are reported by the link checker
-    but would only waste the max_pages budget if we tried to crawl them.
-    """
+def _cache_entry(status_code, final_url, content_type):
+    """What a page fetch tells the link checker, so the link is not requested again."""
 
-    if check_result["error"] is not None:
-        return False
-
-    if check_result["status_code"] >= 400:
-        return False
-
-    if "text/html" not in (check_result["content_type"] or "").lower():
-        return False
-
-    final_host = urlparse(check_result["final_url"]).hostname or ""
-
-    return site_key(final_host) == start_site
+    return {
+        "status_code": status_code,
+        "final_url": final_url,
+        "content_type": content_type,
+        "error": None,
+    }
 
 
 def canonical_key(page_url, canonical_href):
@@ -80,13 +72,20 @@ async def crawl_website(
     on_progress=None,
 ):
     """
-    Crawl up to max_pages pages, but stop starting new work after
-    time_budget seconds and return what was found so far (with
-    stopped_early=True). Before, a slow site hit the API's hard timeout
-    and the user got an error and no results at all.
+    Audit up to max_pages pages in two phases:
 
-    on_progress: optional async function, called with an event before each
-    page is fetched (used by the streaming endpoint to show live progress).
+    1. Crawl: fetch pages (several at a time), analyse each, and queue the
+       page links it contains, in page order. Fetching a page already shows
+       whether it works, so links are NOT checked before crawling on.
+       (Checking every link first meant ~1,500 requests on python.org before
+       20 pages were reached; on a slow network only 12-13 pages were done.)
+    2. Check links: every internal link on the audited pages is requested
+       once with the time that is left (page links first, then file
+       downloads); links that timed out are retried once.
+
+    time_budget: seconds for the whole audit; when it runs out, the audit
+    returns what it found with stopped_early=True. None = no time limit.
+    on_progress: optional async function called with progress events.
     """
 
     async def report(event):
@@ -94,7 +93,14 @@ async def crawl_website(
             await on_progress(event)
 
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + time_budget
+    deadline = None if time_budget is None else loop.time() + time_budget
+
+    def time_left():
+        return None if deadline is None else max(0.0, deadline - loop.time())
+
+    def time_is_up():
+        return deadline is not None and loop.time() >= deadline
+
     stopped_early = False
 
     queue = deque([start_url])
@@ -107,232 +113,201 @@ async def crawl_website(
 
     # Which website we are auditing. Set from the FIRST page's final URL,
     # because the address typed in may redirect to another domain
-    # (e.g. twitter.com -> x.com, brand.com -> brand.co.in). Using the typed
-    # address meant every link on the real site looked external and only
-    # one page was crawled.
+    # (e.g. twitter.com -> x.com, brand.com -> brand.co.in).
     start_site = None
 
     pages = []
-    all_broken_links = []
-    all_unverified = []
+    links_by_page = {}
     all_errors = []
     duplicates_skipped = []
-    # File links (downloads) per page, checked after the crawl: they can
-    # never be crawled, so they must not hold up finding the next pages.
-    # python.org/downloads/source/ alone links to thousands of .tgz files.
-    deferred_file_links = {}
 
-    # Shared cache: each link is requested only once per audit.
+    # Shared cache: each URL is requested only once per audit. Page fetches
+    # fill it too, so a crawled page is never requested again as a link.
     link_cache = {}
 
-    # Allow 10 link requests at the same time.
-    semaphore = asyncio.Semaphore(10)
-
-    # One HTTP client for page fetches AND link checks, so both send the
-    # same User-Agent. (Before, link checks used the default python-httpx
-    # agent, and sites that block it showed false 403 "broken" links.)
     async with make_client(timeout=10.0) as client:
 
+        async def fetch(url, pages_done):
+            await report({
+                "stage": "crawling",
+                "url": url,
+                "pages_done": pages_done,
+                "max_pages": max_pages,
+            })
+            logger.info("Crawling %s", url)
+
+            try:
+                result = await fetch_page(url, client)
+            except httpx.HTTPStatusError as error:
+                # 429 = "too fast", not broken: leave it to the link check,
+                # which waits and retries once.
+                if error.response.status_code == 429:
+                    return url, None, error
+
+                # A broken page: the link check reports it from the cache.
+                link_cache[url] = _cache_entry(
+                    error.response.status_code,
+                    str(error.response.url),
+                    error.response.headers.get("content-type", ""),
+                )
+                return url, None, error
+            except Exception as error:
+                return url, None, error
+
+            link_cache[url] = link_cache[result["url"]] = _cache_entry(
+                result["status_code"], result["url"], "text/html"
+            )
+            return url, result, None
+
+        def analyse(url, result, error):
+            nonlocal start_site
+
+            if error is not None:
+                # Broken pages and files are reported by the link check;
+                # anything else (or the start page failing) is a crawl error.
+                if url == start_url or not isinstance(error, (httpx.HTTPStatusError, NotHTMLError)):
+                    all_errors.append({
+                        "url": url,
+                        "error": str(error) or repr(error),
+                        "error_type": type(error).__name__
+                    })
+                    logger.warning("Could not crawl %s: %s", url, repr(error))
+                return
+
+            html = result["html"]
+            page_url = result["url"]
+
+            # A redirect can land on a page we already analysed
+            # (e.g. /old -> /about). Skip it so the page is not
+            # counted twice in the report, the score and the actions.
+            if page_url in crawled_urls or len(pages) >= max_pages:
+                return
+
+            crawled_urls.add(page_url)
+
+            if start_site is None:
+                start_site = site_key(urlparse(page_url).hostname or "")
+
+            indexability = analyze_indexability(html, result["headers"])
+
+            # Same content under another URL (canonical already
+            # audited): skip it so it is not counted twice.
+            key = canonical_key(page_url, indexability["canonical_url"])
+
+            if key in audited_keys:
+                duplicates_skipped.append({"url": page_url, "canonical_url": key})
+                return
+
+            audited_keys.add(key)
+            # Don't fetch the canonical URL later if a link points to it.
+            crawled_urls.add(key)
+
+            internal_links = extract_internal_links(html, page_url)
+            links_by_page[page_url] = internal_links
+
+            pages.append({
+                "url": page_url,
+                "status_code": result["status_code"],
+                "metadata": analyze_metadata(html),
+                "headings": analyze_headings(html),
+                "images": analyze_images(html),
+                "indexability": indexability,
+                "content": analyze_content(html),
+                "internal_links_count": len(internal_links)
+            })
+
+            # Queue this page's page links (not file downloads), in page
+            # order, so navigation is crawled first.
+            for link in internal_links:
+                if looks_like_file(link) or link in queued or link in crawled_urls:
+                    continue
+
+                if site_key(urlparse(link).hostname) != start_site:
+                    continue
+
+                queued.add(link)
+                queue.append(link)
+
+        # ---- Phase 1: crawl ----------------------------------------------
         while queue and len(pages) < max_pages:
 
             # Always audit at least the first page.
-            if pages and loop.time() >= deadline:
+            if pages and time_is_up():
                 stopped_early = True
                 break
 
-            current_url = queue.popleft()
+            batch = []
 
-            # May have become known as a canonical URL after it was queued.
-            if current_url in crawled_urls:
+            while queue and len(batch) < min(PAGE_FETCH_CONCURRENCY, max_pages - len(pages)):
+                url = queue.popleft()
+
+                # May have become known as a canonical URL after it was queued.
+                if url not in crawled_urls:
+                    batch.append(url)
+
+            if not batch:
                 continue
 
-            try:
-                logger.info("Crawling %s", current_url)
+            tasks = [asyncio.create_task(fetch(url, len(pages))) for url in batch]
 
-                await report({
-                    "stage": "crawling",
-                    "url": current_url,
-                    "pages_done": len(pages),
-                    "max_pages": max_pages,
-                })
+            # The first page gets all the time it needs.
+            done, pending = await asyncio.wait(tasks, timeout=time_left() if pages else None)
 
-                result = await fetch_page(current_url, client)
+            for task in pending:
+                task.cancel()
 
-                html = result["html"]
-                page_url = result["url"]
+            await asyncio.gather(*pending, return_exceptions=True)
 
-                # A redirect can land on a page we already analysed
-                # (e.g. /old -> /about). Skip it so the page is not
-                # counted twice in the report, the score and the actions.
-                if page_url in crawled_urls:
-                    continue
+            if pending:
+                stopped_early = True
 
-                crawled_urls.add(page_url)
+            # Analyse in queue order, so results don't depend on which
+            # request happened to finish first.
+            for task in tasks:
+                if task in done:
+                    analyse(*task.result())
 
-                if start_site is None:
-                    start_site = site_key(urlparse(page_url).hostname or "")
+        # ---- Phase 2: check every link on the audited pages ---------------
+        semaphore = asyncio.Semaphore(LINK_CHECK_CONCURRENCY)
 
-                indexability = analyze_indexability(html, result["headers"])
+        all_links = [link for links in links_by_page.values() for link in links]
+        # Page links first: they matter more than file downloads.
+        ordered = list(dict.fromkeys(
+            [link for link in all_links if not looks_like_file(link)]
+            + [link for link in all_links if looks_like_file(link)]
+        ))
 
-                # Same content under another URL (canonical already
-                # audited): skip it so it is not counted twice.
-                key = canonical_key(page_url, indexability["canonical_url"])
+        to_check = [link for link in ordered if link not in link_cache]
 
-                if key in audited_keys:
-                    duplicates_skipped.append({"url": page_url, "canonical_url": key})
-                    continue
+        if to_check:
+            await report({"stage": "checking_links", "links": len(to_check)})
+            await fill_link_cache(to_check, client, link_cache, semaphore, deadline)
 
-                audited_keys.add(key)
-                # Don't fetch the canonical URL later if a link points to it.
-                crawled_urls.add(key)
+        # Links that timed out get one more try with the time that is left:
+        # one slow answer should not mark a working link as unchecked.
+        timed_out = [
+            link for link in ordered
+            if link in link_cache
+            and (link_cache[link]["error"] or "").startswith(TIMEOUT_REASON_PREFIX)
+        ]
 
-                metadata = analyze_metadata(html)
-                headings = analyze_headings(html)
-                images = analyze_images(html)
+        if timed_out and not time_is_up():
+            await report({"stage": "rechecking_links", "links": len(timed_out)})
 
-                internal_links = extract_internal_links(
-                    html,
-                    page_url
-                )
+            for link in timed_out:
+                link_cache.pop(link)
 
-                page_links = [link for link in internal_links if not looks_like_file(link)]
-                file_links = [link for link in internal_links if looks_like_file(link)]
+            await fill_link_cache(timed_out, client, link_cache, semaphore, deadline)
 
-                if file_links:
-                    deferred_file_links.setdefault(page_url, []).extend(file_links)
+    all_broken_links = []
+    all_unverified = []
 
-                # Check page links now (they decide what to crawl next),
-                # using the shared client and cache.
-                link_result = await check_internal_links(
-                    page_links,
-                    page_url,
-                    client=client,
-                    cache=link_cache,
-                    semaphore=semaphore,
-                    deadline=min(
-                        deadline,
-                        loop.time() + max(
-                            PAGE_LINK_CHECK_MIN_SECONDS,
-                            time_budget * PAGE_LINK_CHECK_SHARE
-                        )
-                    )
-                )
+    for page_url, links in links_by_page.items():
+        result = classify_links(links, page_url, link_cache)
+        all_broken_links.extend(result["broken_links"])
+        all_unverified.extend(result["unverified_links"])
 
-                all_broken_links.extend(
-                    link_result["broken_links"]
-                )
-
-                all_unverified.extend(
-                    link_result["unverified_links"]
-                )
-
-                pages.append({
-                    "url": page_url,
-                    "status_code": result["status_code"],
-                    "metadata": metadata,
-                    "headings": headings,
-                    "images": images,
-                    "indexability": indexability,
-                    "content": analyze_content(html),
-                    "internal_links_count": len(internal_links)
-                })
-
-                # Queue only links the checker found to be working HTML
-                # pages. Queue the URL they finally land on, so a redirect
-                # to a page we know is not fetched again.
-                for link in internal_links:
-                    check = link_cache.get(link)
-
-                    # None: not checked before the time limit.
-                    if check is None or not _is_crawlable(check, start_site):
-                        continue
-
-                    target = check["final_url"]
-
-                    if target in queued or target in crawled_urls:
-                        continue
-
-                    # Queue a few spare pages: some may turn out to be
-                    # duplicates and be skipped.
-                    if len(queued) >= max_pages * 2:
-                        break
-
-                    queued.add(target)
-                    queue.append(target)
-
-            except Exception as error:
-
-                all_errors.append({
-                    "url": current_url,
-                    "error": str(error) or repr(error),
-                    "error_type": type(error).__name__
-                })
-
-                logger.warning(
-                    "Could not crawl %s: %s", current_url, repr(error)
-                )
-
-        # If time ran out during the crawl, links unchecked at that point
-        # were never queued, so pages may be missing: incomplete, whatever
-        # the retry pass below finds.
-        if loop.time() >= deadline:
-            stopped_early = True
-
-        # Second pass. A page's link checks are capped at a share of the
-        # budget, so on a slow network a big homepage can leave many links
-        # unchecked even though the whole audit finishes early (seen on
-        # basecamp.com: 27 links). Retry them with the time that is left.
-        # Links already checked from a later page come straight from the
-        # cache, so nothing is reported as "not checked" when it was.
-        #
-        # Links that timed out are retried once too: on basecamp.com one slow
-        # answer for /about (linked from every page's footer) was cached and
-        # reported as "no response" on all 20 pages.
-        def should_retry(link):
-            return (
-                link["reason"] == TIME_LIMIT_REASON
-                or link["reason"].startswith(TIMEOUT_REASON_PREFIX)
-            )
-
-        retry = {}
-
-        for link in all_unverified:
-            if should_retry(link):
-                retry.setdefault(link["source_page"], []).append(link["url"])
-
-                if link["reason"].startswith(TIMEOUT_REASON_PREFIX):
-                    # Forget the cached timeout so the link is requested again.
-                    link_cache.pop(link["url"], None)
-
-        # File links held back during the crawl are checked here too.
-        for source_page, links in deferred_file_links.items():
-            retry.setdefault(source_page, []).extend(links)
-
-        if retry:
-            await report({
-                "stage": "rechecking_links",
-                # Unique URLs: a footer link appears once per page.
-                "links": len({url for links in retry.values() for url in links}),
-            })
-
-            all_unverified = [
-                link for link in all_unverified
-                if not should_retry(link)
-            ]
-
-            for source_page, links in retry.items():
-                second = await check_internal_links(
-                    links,
-                    source_page,
-                    client=client,
-                    cache=link_cache,
-                    semaphore=semaphore,
-                    deadline=deadline
-                )
-                all_broken_links.extend(second["broken_links"])
-                all_unverified.extend(second["unverified_links"])
-
-    # Also incomplete if links are still unchecked after the retry pass.
+    # Incomplete if links were left unchecked for lack of time.
     if any(link["reason"] == TIME_LIMIT_REASON for link in all_unverified):
         stopped_early = True
 

@@ -163,7 +163,6 @@ def test_time_budget_returns_partial_results_instead_of_failing(monkeypatch):
 def test_one_page_with_many_slow_links_does_not_use_the_whole_budget(monkeypatch):
     # Seen in an end-to-end run: a homepage with 200 slow links used all
     # 60 seconds, so the fast /about page was never audited.
-    monkeypatch.setattr(site_crawler, "PAGE_LINK_CHECK_MIN_SECONDS", 0.1)
     slow_links = "".join(f'<a href="/slow{i}">s</a>' for i in range(3))
     routes = {
         "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
@@ -187,15 +186,14 @@ def test_links_skipped_by_a_page_time_share_are_retried_with_time_left(monkeypat
     # Seen on basecamp.com through a slow proxy: the homepage's link-check
     # share ran out and 27 links were reported "not checked", although the
     # whole audit finished well inside its time budget.
-    monkeypatch.setattr(site_crawler, "PAGE_LINK_CHECK_MIN_SECONDS", 0.1)
     site = FakeSite({
         "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
-                                '<h1>Home</h1><a href="/slow-but-fine">s</a>')),
-        "/slow-but-fine": ("slow", 1.0),
+                                '<h1>Home</h1><a href="/slow-but-fine.pdf">s</a>')),
+        "/slow-but-fine.pdf": ("slow_file", 1.0),
     })
     monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
 
-    # Page share = 25% of 3 s = 0.75 s: too short for the 1 s link.
+    # The 1-second link is checked after the crawl, within the 3 s budget.
     result = asyncio.run(crawl_website(BASE + "/", time_budget=3))
 
     assert result["unverified_links"] == []
@@ -206,19 +204,17 @@ def test_links_skipped_by_a_page_time_share_are_retried_with_time_left(monkeypat
 def test_link_that_timed_out_once_is_retried_before_reporting(monkeypatch):
     # Seen on basecamp.com: /about answered slowly once; the cached timeout
     # was reported as "No response within 5 seconds" on all 20 pages.
-    from backend.app.crawler import link_checker
-    monkeypatch.setattr(link_checker, "LINK_TIMEOUT_SECONDS", 0.2)
     site = FakeSite({
         "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
-                                '<h1>Home</h1><a href="/about">a</a>')),
-        "/about": ("slow_once", 1.0),
+                                '<h1>Home</h1><a href="/brochure.pdf">a</a>')),
+        "/brochure.pdf": ("timeout_once", None),
     })
     monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
 
     result = asyncio.run(crawl_website(BASE + "/", time_budget=5))
 
     assert result["unverified_links"] == []
-    assert site.fetched_paths().count("/about") >= 2   # retried
+    assert site.fetched_paths().count("/brochure.pdf") == 2   # timed out, then retried
 
 
 def test_crawler_reports_progress_before_each_page(monkeypatch):
@@ -235,14 +231,14 @@ def test_crawler_reports_progress_before_each_page(monkeypatch):
 
     asyncio.run(crawl_website(BASE + "/", on_progress=collect))
 
-    assert [(e["url"], e["pages_done"]) for e in events] == [(BASE + "/", 0), (BASE + "/about", 1)]
+    crawling = [(e["url"], e["pages_done"]) for e in events if e["stage"] == "crawling"]
+    assert crawling == [(BASE + "/", 0), (BASE + "/about", 1)]
 
 
 def test_file_downloads_do_not_block_crawling_pages(monkeypatch):
     # Seen on python.org: /downloads/source/ links to thousands of .tgz files.
     # Checking them first used the time budget, so only 13 pages were audited
     # and 2,936 links were left unchecked.
-    monkeypatch.setattr(site_crawler, "PAGE_LINK_CHECK_MIN_SECONDS", 0.1)
     files = "".join(f'<a href="/ftp/Python-3.{i}.tgz">f</a>' for i in range(30))
     routes = {
         "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
@@ -263,3 +259,63 @@ def test_file_downloads_do_not_block_crawling_pages(monkeypatch):
     # The files are still checked, after the crawl, with the time left.
     assert result["unverified_links"] == []
     assert sum(path.endswith(".tgz") for path in site.fetched_paths()) == 30
+
+
+def test_without_a_time_budget_every_page_and_link_is_checked(monkeypatch):
+    # time_budget=None: no time limit. A slow link is waited for (up to its own
+    # request timeout) instead of being left unchecked.
+    site = FakeSite({
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/slow">s</a><a href="/about">a</a>')),
+        "/slow": ("slow", 1.0),
+        "/about": ("html", html_page("About Acme Widgets and the team behind it", "<h1>About</h1>")),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/", time_budget=None))
+
+    assert result["time_budget_seconds"] is None
+    assert result["stopped_early"] is False
+    assert result["unverified_links"] == []
+    assert BASE + "/about" in page_urls(result)
+
+
+def test_pages_are_crawled_before_links_are_checked_on_a_slow_network(monkeypatch):
+    # Seen on python.org through a campus proxy: every page's ~150 links
+    # were checked before the next page was crawled, so the 60 s budget ran
+    # out after 12-13 pages. Now the pages are fetched first and the links
+    # are checked with the time that is left.
+    nav = '<a href="/a">a</a><a href="/b">b</a>'
+    footer = "".join(f'<a href="/x{i}">x</a>' for i in range(40))
+    routes = {"/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                      "<h1>Home</h1>" + nav + footer))}
+    for path in ["/a", "/b"] + [f"/x{i}" for i in range(40)]:
+        routes[path] = ("html", html_page("Acme Widgets page about smart home products", "<h1>P</h1>"))
+    site = FakeSite(routes, latency=0.2)          # every request takes 0.2 s
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/", max_pages=3, time_budget=1.0))
+
+    # Checking 42 links first (0.2 s each, 10 at a time) would have used the
+    # whole second on the homepage alone.
+    assert page_urls(result) == [BASE + "/", BASE + "/a", BASE + "/b"]
+
+
+def test_page_link_rate_limited_during_the_crawl_is_retried(monkeypatch):
+    # A 429 while crawling must not be cached as the final answer: the link
+    # check waits and retries it once, as for any other link.
+    from backend.app.crawler import link_checker
+    monkeypatch.setattr(link_checker, "RATE_LIMIT_RETRY_SECONDS", 0)
+    site = FakeSite({
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/busy">b</a>')),
+        "/busy": ("status", 429),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/"))
+
+    assert result["broken_links"] == []
+    assert "429" in result["unverified_links"][0]["reason"]
+    assert site.fetched_paths().count("/busy") == 3   # crawl, link check, retry
+    assert result["errors"] == []
