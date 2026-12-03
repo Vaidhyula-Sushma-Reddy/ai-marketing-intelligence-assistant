@@ -34,11 +34,13 @@ def check_length(value, minimum, maximum):
 def analyze_metadata(html: str):
     soup = BeautifulSoup(html, "html.parser")
 
-    # Look in <head> first: an inline <svg> in the body can also contain
-    # a <title> element, which is not the page title.
-    head = soup.head or soup
-
-    title_tag = head.find("title") or soup.find("title")
+    # The page title is the first <title> that is not inside an <svg>:
+    # an icon's <title> ("Back Button") is not the page title, even on a
+    # page with no real title (crawler-test.com/titles/svg_title).
+    title_tag = next(
+        (tag for tag in soup.find_all("title") if tag.find_parent("svg") is None),
+        None,
+    )
     title = clean_text(title_tag.get_text()) if title_tag else ""
 
     description_tag = soup.find(

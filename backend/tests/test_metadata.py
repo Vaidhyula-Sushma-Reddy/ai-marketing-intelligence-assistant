@@ -91,3 +91,19 @@ def test_svg_title_in_body_is_not_the_page_title():
     )
 
     assert analyze_metadata(html)["title"]["value"].startswith("Acme Widgets")
+
+
+def test_svg_icon_title_is_not_the_page_title():
+    # crawler-test.com/titles/svg_title: the page has no <title> in <head>,
+    # only an icon's <title>Back Button</title>, which was reported as
+    # the page title.
+    html = (
+        "<html><head></head><body>"
+        "<svg><title>Back Button</title><path d='M0 0'/></svg>"
+        "<h1>Page</h1></body></html>"
+    )
+
+    result = analyze_metadata(html)
+
+    assert result["title"]["reason"] == "MISSING"
+    assert result["title"]["length"] == 0
