@@ -200,6 +200,12 @@ async def crawl_website(
             page_url = result["url"]
             order = discovery_order[url]
 
+            # A link on the site can redirect to ANOTHER website
+            # (crawler-test.com/redirects/... -> lumar.io). That page is not
+            # part of the audited site: don't audit it or check its links.
+            if start_site is not None and site_key(urlparse(page_url).hostname or "") != start_site:
+                return
+
             # Pages are fetched several at a time and finish in any order.
             # When two URLs turn out to be the same page, the one FOUND
             # first is kept, so the result never depends on which request

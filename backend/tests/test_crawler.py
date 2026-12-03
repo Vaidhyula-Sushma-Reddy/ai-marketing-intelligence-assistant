@@ -50,6 +50,35 @@ def test_http_and_https_copies_of_a_page_are_audited_once(monkeypatch):
     assert page_urls(result) == [BASE + "/", BASE + "/login", http_base + "/author/ada/"]
 
 
+def test_link_redirecting_to_another_website_is_not_audited(monkeypatch):
+    # Seen on crawler-test.com: a link on the site redirected to lumar.io,
+    # which was audited as one of the site's pages, and its links checked
+    # as the site's internal links.
+    site = FakeSite({
+        "/": ("html", html_page(
+            "Acme Widgets - Smart Home Products for Everyone",
+            '<h1>Home</h1><a href="/about">About</a><a href="/partner">Partner</a>')),
+        "/about": ("html", html_page("About Acme Widgets and the team behind it", "<h1>About</h1>")),
+        "/partner": ("redirect", "https://partner.example/"),
+    })
+    other_site = FakeSite({
+        "/": ("html", html_page("Partner Co - another website entirely", '<h1>Partner</h1><a href="/gone">x</a>')),
+    })
+    # One fake network for both websites, by host name.
+    import httpx
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda request: (other_site if request.url.host == "partner.example" else site).handler(request)),
+        follow_redirects=True,
+    ))
+
+    result = asyncio.run(crawl_website(BASE + "/", max_pages=20))
+
+    assert page_urls(result) == [BASE + "/", BASE + "/about"]
+    assert result["broken_links"] == []
+    assert "/gone" not in other_site.fetched_paths()
+
+
 def test_broken_links_and_files_are_not_crawled_as_pages(monkeypatch):
     # Regression (bug #8): broken links and the PDF were queued as pages.
     # Each used a slot of the max_pages budget and was reported twice
