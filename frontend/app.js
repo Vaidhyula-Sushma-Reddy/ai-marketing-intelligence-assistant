@@ -143,7 +143,7 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
-        pageContainer.innerHTML = pages.map(page => {
+        pageContainer.innerHTML = `<h3>Page-by-page details (${escapeHtml(pagesText(pages.length))})</h3>` + pages.map(page => {
 
             const metadata = page.metadata || {};
             const title = metadata.title || {};
