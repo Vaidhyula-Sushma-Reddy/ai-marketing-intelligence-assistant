@@ -153,3 +153,16 @@ def test_audit_time_budget_setting(monkeypatch, value, expected):
         monkeypatch.setenv("AUDIT_TIME_BUDGET", value)
 
     assert main.audit_time_budget() == expected
+
+
+def test_expired_certificate_is_explained_in_plain_words():
+    # info.cern.ch showed only "[SSL: CERTIFICATE_VERIFY_FAILED] certificate
+    # verify failed: certificate has expired (_ssl.c:1000)".
+    raw = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: certificate has expired (_ssl.c:1000)"
+
+    message = main.explain_crawl_error(raw)
+
+    assert message.startswith("its HTTPS certificate has expired")
+    assert "http://" in message
+    assert raw in message                     # the technical detail is kept
+    assert main.explain_crawl_error("Connection refused") == "Connection refused"

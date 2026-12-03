@@ -133,6 +133,28 @@ def audit_time_budget():
     return seconds if seconds > 0 else None
 
 
+def explain_crawl_error(error_text):
+    """
+    Put common connection errors in plain words, keeping the technical
+    message after them. (info.cern.ch: "[SSL: CERTIFICATE_VERIFY_FAILED]
+    certificate verify failed: certificate has expired".)
+    """
+
+    if "CERTIFICATE_VERIFY_FAILED" in error_text:
+        problem = (
+            "its HTTPS certificate has expired"
+            if "expired" in error_text
+            else "its HTTPS certificate could not be verified"
+        )
+        return (
+            f"{problem}, so a secure connection is not possible (browsers show "
+            f"a security warning for it too). If the site also works over "
+            f"http://, try that address. Details: {error_text}"
+        )
+
+    return error_text
+
+
 async def run_audit(url: str, progress=None):
     """
     The whole audit, shared by /audit/crawl (one JSON answer) and
@@ -170,7 +192,8 @@ async def run_audit(url: str, progress=None):
         # Step 2: Check whether any pages were crawled
         if not result["pages"]:
             reason = (
-                result["errors"][0]["error"] if result["errors"] else "no HTML pages found"
+                explain_crawl_error(result["errors"][0]["error"])
+                if result["errors"] else "no HTML pages found"
             )
             raise HTTPException(
                 status_code=502,
