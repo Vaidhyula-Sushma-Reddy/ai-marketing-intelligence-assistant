@@ -10,6 +10,20 @@ document.addEventListener("DOMContentLoaded", () => {
     // Increased to cancel a typing animation that is still running.
     let typingRun = 0;
 
+    // Shown above the progress line once the pages are on screen.
+    let pagesReadyNote = "";
+
+    // Pages received while the audit is still running.
+    let livePages = [];
+
+    // The last progress line, redrawn when the page count changes.
+    let lastProgressEvent = null;
+
+    function pagesText(count) {
+        const n = Number(count) || 0;
+        return n === 1 ? "1 page" : `${n} pages`;
+    }
+
     const form = document.getElementById("audit-form");
     const urlInput = document.getElementById("website-url");
     const button = document.getElementById("audit-button");
@@ -48,6 +62,9 @@ document.addEventListener("DOMContentLoaded", () => {
     function clearResults() {
 
         typingRun += 1;
+        pagesReadyNote = "";
+        livePages = [];
+        lastProgressEvent = null;
 
         results.classList.add("hidden");
 
@@ -303,14 +320,37 @@ document.addEventListener("DOMContentLoaded", () => {
     // Live progress while the audit runs (events from /audit/stream).
     function displayProgress(event) {
 
+        // Show each page as soon as it is audited.
+        if (event.stage === "page_done") {
+            livePages.push(event.page);
+            displayPages(livePages);
+            pagesReadyNote = `${pagesText(event.pages_crawled)} audited so far (results below).`;
+            if (lastProgressEvent) displayProgress(lastProgressEvent);   // refresh the note
+            return;
+        }
+
+        // All pages are final (in their found order) before the link checks
+        // end: show them now.
+        if (event.stage === "pages_done") {
+            displayPages(event.pages || []);
+            pagesReadyNote = `${pagesText(event.pages_crawled)} audited (results below).
+                Broken links, the score and the action list will appear when the link checks finish.`;
+            if (lastProgressEvent) displayProgress(lastProgressEvent);
+            return;
+        }
+
+        lastProgressEvent = event;
+
         let text;
         let done = null;
         let total = null;
 
         if (event.stage === "crawling") {
-            done = event.pages_done;
+            // Pages load several at a time and finish in any order, so the
+            // count comes from the pages actually received.
+            done = livePages.length;
             total = event.max_pages;
-            text = `Auditing page ${done + 1} of up to ${total}: ${escapeHtml(event.url)}`;
+            text = `Loading ${escapeHtml(event.url)} (${done} of up to ${total} pages done)`;
         } else if (event.stage === "checking_links") {
             text = `Checking ${escapeHtml(event.links)} links found on the audited pages...`;
         } else if (event.stage === "rechecking_links") {
@@ -325,6 +365,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
         scoreContainer.innerHTML = `
             <div class="progress-box">
+                ${pagesReadyNote ? `<p>${pagesReadyNote}</p>` : ""}
                 <p><span class="spinner"></span> ${text}</p>
                 ${total
                     ? `<progress max="${escapeHtml(total)}" value="${escapeHtml(done)}"></progress>`

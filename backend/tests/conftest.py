@@ -39,6 +39,7 @@ class FakeSite:
       ("file", content_type)       -> 200 with a non-HTML content type
       ("slow", seconds)            -> 200 HTML page, after a delay
       ("timeout_once", None)       -> a timeout on the first request, then a page
+      ("slow_html", (seconds, html)) -> that HTML page, after a delay
       ("slow_file", seconds)       -> a file download (not HTML), after a delay
     Every request is recorded in .requests so tests can inspect them.
     """
@@ -81,6 +82,12 @@ class FakeSite:
             if self.fetched_paths().count(request.url.path) == 1:
                 raise httpx.ReadTimeout("timed out", request=request)
             return httpx.Response(200, text="ok now", headers={"content-type": "text/html"})
+        if kind == "slow_html":
+            delay, page = value
+            async def page_later():
+                await asyncio.sleep(delay)
+                return httpx.Response(200, text=page, headers={"content-type": "text/html"})
+            return page_later()
         if kind == "slow_file":
             async def file_later():
                 await asyncio.sleep(value)

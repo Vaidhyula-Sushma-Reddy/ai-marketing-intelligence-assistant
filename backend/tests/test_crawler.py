@@ -234,6 +234,14 @@ def test_crawler_reports_progress_before_each_page(monkeypatch):
     crawling = [(e["url"], e["pages_done"]) for e in events if e["stage"] == "crawling"]
     assert crawling == [(BASE + "/", 0), (BASE + "/about", 1)]
 
+    # The finished pages are sent before the link checks start, so the web
+    # page can show them without waiting.
+    pages_done = [e for e in events if e["stage"] == "pages_done"]
+    assert len(pages_done) == 1
+    assert [page["url"] for page in pages_done[0]["pages"]] == [BASE + "/", BASE + "/about"]
+    stages = [e["stage"] for e in events]
+    assert stages.index("pages_done") < len(stages) and "crawling" not in stages[stages.index("pages_done"):]
+
 
 def test_file_downloads_do_not_block_crawling_pages(monkeypatch):
     # Seen on python.org: /downloads/source/ links to thousands of .tgz files.
@@ -319,3 +327,51 @@ def test_page_link_rate_limited_during_the_crawl_is_retried(monkeypatch):
     assert "429" in result["unverified_links"][0]["reason"]
     assert site.fetched_paths().count("/busy") == 3   # crawl, link check, retry
     assert result["errors"] == []
+
+
+def test_a_slow_page_does_not_hold_up_the_others(monkeypatch):
+    # Pages were fetched in fixed groups and each group waited for its
+    # slowest page. Now each finished page is analysed and reported at once.
+    site = FakeSite({
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                '<h1>Home</h1><a href="/slow">s</a><a href="/a">a</a><a href="/b">b</a>')),
+        "/slow": ("slow", 1.0),
+        "/a": ("html", html_page("Acme Widgets page A about smart home sensors", "<h1>A</h1>")),
+        "/b": ("html", html_page("Acme Widgets page B about smart home plugs", "<h1>B</h1>")),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+    finished = []
+
+    async def collect(event):
+        if event["stage"] == "page_done":
+            finished.append(event["page"]["url"])
+
+    result = asyncio.run(crawl_website(BASE + "/", on_progress=collect))
+
+    # /a and /b are reported before the slow page that was found first...
+    assert finished == [BASE + "/", BASE + "/a", BASE + "/b", BASE + "/slow"]
+    # ...but the final list keeps the order the pages were found in.
+    assert page_urls(result) == [BASE + "/", BASE + "/slow", BASE + "/a", BASE + "/b"]
+
+
+def test_duplicate_keeps_the_page_found_first_even_if_it_answers_last(monkeypatch):
+    # Pages are fetched at the same time. /guide is found first but answers
+    # last; its copy /intl/en/guide is audited first. The result must still
+    # keep /guide (found first), whatever the timing.
+    guide = (
+        '<html><head><title>The Acme Widgets guide to smart homes</title>'
+        '<link rel="canonical" href="/guide"></head><body><h1>Guide</h1></body></html>'
+    )
+    site = FakeSite({
+        "/": ("html", html_page(
+            "Acme Widgets - Smart Home Products for Everyone",
+            '<h1>Home</h1><a href="/guide">a</a><a href="/intl/en/guide">b</a>')),
+        "/guide": ("slow_html", (0.3, guide)),
+        "/intl/en/guide": ("html", guide),
+    })
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/"))
+
+    assert page_urls(result) == [BASE + "/", BASE + "/guide"]
+    assert result["duplicates_skipped"] == [{"url": BASE + "/intl/en/guide", "canonical_url": BASE + "/guide"}]

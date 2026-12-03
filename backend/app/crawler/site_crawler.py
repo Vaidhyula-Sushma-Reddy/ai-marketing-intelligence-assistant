@@ -106,10 +106,13 @@ async def crawl_website(
     queue = deque([start_url])
     # Every URL ever put in the queue, so nothing is queued twice.
     queued = {start_url}
-    # Final URLs (after redirects) of pages already analysed.
+    # Position of each URL in the order it was found (for stable results).
+    discovery_order = {start_url: 0}
+    # URLs not to fetch again: final URLs and canonical URLs of audited pages.
     crawled_urls = set()
-    # Canonical URLs of pages already analysed (see canonical_key).
-    audited_keys = set()
+    # Audited pages by final URL and by canonical URL (see canonical_key).
+    page_by_url = {}
+    page_by_key = {}
 
     # Which website we are auditing. Set from the FIRST page's final URL,
     # because the address typed in may redirect to another domain
@@ -176,36 +179,41 @@ async def crawl_website(
 
             html = result["html"]
             page_url = result["url"]
+            order = discovery_order[url]
+
+            # Pages are fetched several at a time and finish in any order.
+            # When two URLs turn out to be the same page, the one FOUND
+            # first is kept, so the result never depends on which request
+            # happened to answer first.
 
             # A redirect can land on a page we already analysed
-            # (e.g. /old -> /about). Skip it so the page is not
-            # counted twice in the report, the score and the actions.
-            if page_url in crawled_urls or len(pages) >= max_pages:
+            # (e.g. /old -> /about): count it once, at the earlier position.
+            if page_url in page_by_url:
+                existing = page_by_url[page_url]
+                existing["_order"] = min(existing["_order"], order)
                 return
 
-            crawled_urls.add(page_url)
+            indexability = analyze_indexability(html, result["headers"])
+
+            # Same content under another URL (/x and /intl/x with one
+            # canonical): keep the one found first, list the other as skipped.
+            key = canonical_key(page_url, indexability["canonical_url"])
+            existing = page_by_key.get(key)
+
+            if existing is not None and existing["_order"] < order:
+                duplicates_skipped.append({"url": page_url, "canonical_url": key})
+                return
+
+            if existing is None and len(pages) >= max_pages:
+                return
 
             if start_site is None:
                 start_site = site_key(urlparse(page_url).hostname or "")
 
-            indexability = analyze_indexability(html, result["headers"])
-
-            # Same content under another URL (canonical already
-            # audited): skip it so it is not counted twice.
-            key = canonical_key(page_url, indexability["canonical_url"])
-
-            if key in audited_keys:
-                duplicates_skipped.append({"url": page_url, "canonical_url": key})
-                return
-
-            audited_keys.add(key)
-            # Don't fetch the canonical URL later if a link points to it.
-            crawled_urls.add(key)
-
             internal_links = extract_internal_links(html, page_url)
-            links_by_page[page_url] = internal_links
 
-            pages.append({
+            page = {
+                "_order": order,
                 "url": page_url,
                 "status_code": result["status_code"],
                 "metadata": analyze_metadata(html),
@@ -214,7 +222,24 @@ async def crawl_website(
                 "indexability": indexability,
                 "content": analyze_content(html),
                 "internal_links_count": len(internal_links)
-            })
+            }
+
+            if existing is not None:
+                # This page was found before the copy already audited:
+                # it takes the copy's place.
+                duplicates_skipped.append({"url": existing["url"], "canonical_url": key})
+                pages[pages.index(existing)] = page
+                links_by_page.pop(existing["url"], None)
+                del page_by_url[existing["url"]]
+            else:
+                pages.append(page)
+
+            page_by_url[page_url] = page
+            page_by_key[key] = page
+            links_by_page[page_url] = internal_links
+
+            # Don't fetch these again if a link points to them.
+            crawled_urls.update({page_url, key})
 
             # Queue this page's page links (not file downloads), in page
             # order, so navigation is crawled first.
@@ -226,46 +251,80 @@ async def crawl_website(
                     continue
 
                 queued.add(link)
+                discovery_order[link] = len(discovery_order)
                 queue.append(link)
 
         # ---- Phase 1: crawl ----------------------------------------------
-        while queue and len(pages) < max_pages:
+        # A sliding window of page fetches: as soon as any fetch finishes it
+        # is analysed and the next queued page starts. (Fetching in fixed
+        # groups made every group wait for its slowest page: one page that
+        # never answered held up the others for the full 10 s timeout.)
+        in_flight = {}
+
+        while (queue or in_flight) and len(pages) < max_pages:
 
             # Always audit at least the first page.
             if pages and time_is_up():
                 stopped_early = True
                 break
 
-            batch = []
-
-            while queue and len(batch) < min(PAGE_FETCH_CONCURRENCY, max_pages - len(pages)):
+            while queue and len(in_flight) < min(PAGE_FETCH_CONCURRENCY, max_pages - len(pages)):
                 url = queue.popleft()
 
                 # May have become known as a canonical URL after it was queued.
                 if url not in crawled_urls:
-                    batch.append(url)
+                    in_flight[asyncio.create_task(fetch(url, len(pages)))] = url
 
-            if not batch:
+            if not in_flight:
                 continue
 
-            tasks = [asyncio.create_task(fetch(url, len(pages))) for url in batch]
-
             # The first page gets all the time it needs.
-            done, pending = await asyncio.wait(tasks, timeout=time_left() if pages else None)
+            done, _ = await asyncio.wait(
+                in_flight,
+                timeout=time_left() if pages else None,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
 
-            for task in pending:
-                task.cancel()
-
-            await asyncio.gather(*pending, return_exceptions=True)
-
-            if pending:
+            if not done:
                 stopped_early = True
+                break
 
-            # Analyse in queue order, so results don't depend on which
-            # request happened to finish first.
-            for task in tasks:
-                if task in done:
-                    analyse(*task.result())
+            # Several can finish together: analyse them in the order they
+            # were found, so the page list does not depend on timing.
+            for task in sorted(done, key=lambda t: discovery_order[in_flight[t]]):
+                del in_flight[task]
+                pages_before = len(pages)
+                analyse(*task.result())
+
+                # Send each finished page at once, so the web page can show
+                # it while slower pages are still loading.
+                if len(pages) > pages_before:
+                    await report({
+                        "stage": "page_done",
+                        "page": {k: v for k, v in pages[-1].items() if k != "_order"},
+                        "pages_crawled": len(pages),
+                        "max_pages": max_pages,
+                    })
+
+        # Fetches still running are not needed (enough pages) or too late.
+        for task in in_flight:
+            task.cancel()
+
+        await asyncio.gather(*in_flight, return_exceptions=True)
+
+        # Pages finish in any order; report them in the order they were found.
+        pages.sort(key=lambda page: page.pop("_order"))
+
+        # The page results are final now; only links are left to check.
+        # Send them at once so the web page can show them without waiting
+        # for the link checks (on python.org the pages were ready in
+        # seconds, then ~3,600 download links took the rest of the minute).
+        await report({
+            "stage": "pages_done",
+            "pages": pages,
+            "pages_crawled": len(pages),
+            "max_pages": max_pages,
+        })
 
         # ---- Phase 2: check every link on the audited pages ---------------
         semaphore = asyncio.Semaphore(LINK_CHECK_CONCURRENCY)
