@@ -475,7 +475,7 @@ results are the same on every run. They cover:
 
 ## Author
 
-Developed by Shetty Bhavani Vara Prasad, final-year B.Tech Computer Science Engineering student at
+Developed by Vaidhyula Sushma Reddy, final-year B.Tech Computer Science Engineering student at
 Rajiv Gandhi University of Knowledge Technologies (RGUKT), Basar, as part of the AI Marketing
 Intelligence Assistant assignment.
 
