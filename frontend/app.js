@@ -352,7 +352,11 @@ document.addEventListener("DOMContentLoaded", () => {
             total = event.max_pages;
             text = `Loading ${escapeHtml(event.url)} (${done} of up to ${total} pages done)`;
         } else if (event.stage === "checking_links") {
-            text = `Checking ${escapeHtml(event.links)} links found on the audited pages...`;
+            // Pages may still be crawled while links are checked.
+            done = event.checked;
+            total = event.total;
+            text = `Checked ${escapeHtml(event.checked)} of ${escapeHtml(event.total)} links found so far`
+                + (livePages.length ? ` (${pagesText(livePages.length)} audited)` : "");
         } else if (event.stage === "rechecking_links") {
             text = `Re-checking ${escapeHtml(event.links)} links that did not answer in time...`;
         } else if (event.stage === "scoring") {

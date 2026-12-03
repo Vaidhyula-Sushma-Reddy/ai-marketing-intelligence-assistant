@@ -375,3 +375,75 @@ def test_duplicate_keeps_the_page_found_first_even_if_it_answers_last(monkeypatc
 
     assert page_urls(result) == [BASE + "/", BASE + "/guide"]
     assert result["duplicates_skipped"] == [{"url": BASE + "/intl/en/guide", "canonical_url": BASE + "/guide"}]
+
+
+def many_pages_site(count, latency=0.0, files_per_page=0):
+    links = "".join(f'<a href="/p{i}">p</a>' for i in range(count))
+    routes = {"/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                      "<h1>Home</h1>" + links))}
+    for i in range(count):
+        files = "".join(f'<a href="/files/p{i}-{j}.tgz">f</a>' for j in range(files_per_page))
+        routes[f"/p{i}"] = ("html", html_page(f"Acme Widgets product page number {i}", "<h1>P</h1>" + files))
+        for j in range(files_per_page):
+            routes[f"/files/p{i}-{j}.tgz"] = ("file", "application/gzip")
+    return FakeSite(routes, latency=latency)
+
+
+def test_crawls_beyond_the_base_pages_up_to_the_page_limit(monkeypatch):
+    # The base pages come first; with time left the crawl continues up to
+    # max_pages, and says so when more pages were waiting.
+    site = many_pages_site(40)
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    result = asyncio.run(crawl_website(BASE + "/", base_pages=5, max_pages=25))
+
+    assert result["pages_crawled"] == 25
+    assert result["page_limit_reached"] is True
+    assert result["stopped_early"] is False
+
+
+def test_small_site_finishes_without_using_the_time_budget(monkeypatch):
+    import time
+    site = many_pages_site(3)
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    started = time.monotonic()
+    result = asyncio.run(crawl_website(BASE + "/", time_budget=120))
+
+    assert result["pages_crawled"] == 4
+    assert result["page_limit_reached"] is False
+    assert time.monotonic() - started < 2      # done, not waiting for 120 s
+
+
+def test_no_link_checks_until_the_base_pages_are_crawled(monkeypatch):
+    # The base pages get the network to themselves.
+    site = many_pages_site(4, files_per_page=3)
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    asyncio.run(crawl_website(BASE + "/", base_pages=5))
+
+    paths = site.fetched_paths()
+    first_file = min(i for i, p in enumerate(paths) if p.endswith(".tgz"))
+    last_page = max(i for i, p in enumerate(paths) if not p.endswith(".tgz"))
+    assert last_page < first_file
+
+
+def test_after_the_base_links_are_checked_while_more_pages_are_crawled(monkeypatch):
+    site = many_pages_site(12, latency=0.05, files_per_page=2)
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+    progress = []
+
+    async def collect(event):
+        if event["stage"] == "checking_links":
+            progress.append(event)
+
+    result = asyncio.run(crawl_website(BASE + "/", base_pages=1, on_progress=collect))
+
+    paths = site.fetched_paths()
+    first_file = min(i for i, p in enumerate(paths) if p.endswith(".tgz"))
+    last_page = max(i for i, p in enumerate(paths) if not p.endswith(".tgz"))
+    assert first_file < last_page          # link checks overlapped the crawl
+    assert result["pages_crawled"] == 13
+    assert result["unverified_links"] == [] and result["broken_links"] == []
+    # Live progress reports how many links are checked out of those found.
+    assert progress and set(progress[0]) == {"stage", "checked", "total"}

@@ -140,11 +140,11 @@ def test_stream_rejects_bad_input_before_streaming():
 
 
 @pytest.mark.parametrize("value, expected", [
-    (None, 60.0),        # unset: the default 60 seconds
-    ("", 60.0),
+    (None, 120.0),       # unset: the default 120 seconds
+    ("", 120.0),
     ("90", 90.0),
     ("0", None),         # zero or negative: no time limit
-    ("ten", 60.0),       # not a number: ignored, default used
+    ("ten", 120.0),      # not a number: ignored, default used
 ])
 def test_audit_time_budget_setting(monkeypatch, value, expected):
     if value is None:

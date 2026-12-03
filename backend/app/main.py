@@ -105,13 +105,17 @@ async def fetch_website(request: AuditRequest):
         )
 
 
-DEFAULT_TIME_BUDGET = 60.0
+# Audit settings. An audit ends as soon as its work is done; these are
+# upper limits, so small sites finish in seconds.
+DEFAULT_TIME_BUDGET = 120.0   # seconds; AUDIT_TIME_BUDGET overrides, 0 = no limit
+MAX_PAGES = 100               # pages audited at most
+BASE_PAGES = 20               # pages crawled first, before link checks start
 
 
 def audit_time_budget():
     """
     Seconds an audit may take: AUDIT_TIME_BUDGET from the environment, or
-    60 by default. 0 (or less) = no time limit, for slow networks where a
+    120 by default. 0 (or less) = no time limit, for slow networks where a
     complete audit matters more than waiting.
     """
 
@@ -148,14 +152,15 @@ async def run_audit(url: str, progress=None):
         await asyncio.to_thread(validate_public_url, url)
 
         # Step 1: Crawl website. The crawler stops after the time budget
-        # (60 s by default) and returns partial results. The wait_for is only
+        # (120 s by default) and returns partial results. The wait_for is only
         # a safety net, a minute beyond the budget; no budget, no net.
         budget = audit_time_budget()
 
         result = await asyncio.wait_for(
             crawl_website(
                 url,
-                max_pages=20,
+                max_pages=MAX_PAGES,
+                base_pages=BASE_PAGES,
                 time_budget=budget,
                 on_progress=progress
             ),

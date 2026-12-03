@@ -1,4 +1,5 @@
 import asyncio
+import itertools
 import logging
 
 from collections import deque
@@ -19,8 +20,9 @@ from backend.app.analyzers.image_analyzer import analyze_images
 from backend.app.analyzers.indexability_analyzer import analyze_indexability
 from backend.app.analyzers.content_analyzer import analyze_content
 from backend.app.crawler.link_checker import (
-    TIME_LIMIT_REASON,
     TIMEOUT_REASON_PREFIX,
+    TIME_LIMIT_REASON,
+    _request_link,
     classify_links,
     fill_link_cache,
 )
@@ -31,8 +33,13 @@ logger = logging.getLogger(__name__)
 # Pages fetched at the same time while crawling.
 PAGE_FETCH_CONCURRENCY = 5
 
-# Link checks at the same time, after the crawl.
-LINK_CHECK_CONCURRENCY = 10
+# Link checks at the same time. Together with the page fetches this is up
+# to 25 requests at once to one website; the 429 handling (wait, retry,
+# then "unverified") covers sites that push back.
+LINK_CHECK_CONCURRENCY = 20
+
+# How often live link-check progress is reported, in seconds.
+PROGRESS_INTERVAL_SECONDS = 1.0
 
 
 def _cache_entry(status_code, final_url, content_type):
@@ -67,24 +74,25 @@ def canonical_key(page_url, canonical_href):
 
 async def crawl_website(
     start_url: str,
-    max_pages: int = 20,
-    time_budget: float = 60.0,
+    max_pages: int = 100,
+    time_budget: float = 120.0,
     on_progress=None,
+    base_pages: int = 20,
 ):
     """
-    Audit up to max_pages pages in two phases:
+    Audit a website within time_budget seconds, adapting to its size:
 
-    1. Crawl: fetch pages (several at a time), analyse each, and queue the
-       page links it contains, in page order. Fetching a page already shows
-       whether it works, so links are NOT checked before crawling on.
-       (Checking every link first meant ~1,500 requests on python.org before
-       20 pages were reached; on a slow network only 12-13 pages were done.)
-    2. Check links: every internal link on the audited pages is requested
-       once with the time that is left (page links first, then file
-       downloads); links that timed out are retried once.
+    1. Base: crawl the first base_pages pages (5 at a time) with nothing
+       else competing for the network. Each page is reported as soon as it
+       is audited.
+    2. Then, at the same time: keep crawling, up to max_pages, AND check
+       every internal link found so far (20 at a time; page links before
+       file downloads). Links that timed out are retried once if time is
+       left.
 
-    time_budget: seconds for the whole audit; when it runs out, the audit
-    returns what it found with stopped_early=True. None = no time limit.
+    The audit ends as soon as everything is done (small sites finish in
+    seconds) or when time_budget runs out, returning what it found with
+    stopped_early=True. time_budget=None = no time limit.
     on_progress: optional async function called with progress events.
     """
 
@@ -237,6 +245,7 @@ async def crawl_website(
             page_by_url[page_url] = page
             page_by_key[key] = page
             links_by_page[page_url] = internal_links
+            enqueue_links_to_check(internal_links)
 
             # Don't fetch these again if a link points to them.
             crawled_urls.update({page_url, key})
@@ -254,98 +263,144 @@ async def crawl_website(
                 discovery_order[link] = len(discovery_order)
                 queue.append(link)
 
-        # ---- Phase 1: crawl ----------------------------------------------
+        # Links to check: page links (priority 0) before file downloads
+        # (priority 1), each in the order found. Filled as pages are audited.
+        link_queue = asyncio.PriorityQueue()
+        links_to_check = set()
+        found_order = itertools.count()
+
+        def enqueue_links_to_check(links):
+            for link in links:
+                if link not in links_to_check:
+                    links_to_check.add(link)
+                    link_queue.put_nowait((1 if looks_like_file(link) else 0, next(found_order), link))
+
+        async def link_worker():
+            while True:
+                _, _, link = await link_queue.get()
+                try:
+                    # A crawled page is already in the cache.
+                    if link not in link_cache:
+                        link_cache[link] = await _request_link(client, link)
+                finally:
+                    link_queue.task_done()
+
+        def links_checked():
+            return sum(1 for link in links_to_check if link in link_cache)
+
+        async def report_link_progress():
+            while True:
+                await report({
+                    "stage": "checking_links",
+                    "checked": links_checked(),
+                    "total": len(links_to_check),
+                })
+                await asyncio.sleep(PROGRESS_INTERVAL_SECONDS)
+
         # A sliding window of page fetches: as soon as any fetch finishes it
         # is analysed and the next queued page starts. (Fetching in fixed
-        # groups made every group wait for its slowest page: one page that
-        # never answered held up the others for the full 10 s timeout.)
+        # groups made every group wait for its slowest page.)
         in_flight = {}
 
-        while (queue or in_flight) and len(pages) < max_pages:
+        async def crawl_until(page_limit):
+            """Crawl until page_limit pages, no more pages, or time is up."""
 
-            # Always audit at least the first page.
-            if pages and time_is_up():
+            nonlocal stopped_early
+
+            while (queue or in_flight) and len(pages) < page_limit:
+
+                # Always audit at least the first page.
+                if pages and time_is_up():
+                    stopped_early = True
+                    return
+
+                while queue and len(in_flight) < min(PAGE_FETCH_CONCURRENCY, page_limit - len(pages)):
+                    url = queue.popleft()
+
+                    # May have become known as a canonical URL after it was queued.
+                    if url not in crawled_urls:
+                        in_flight[asyncio.create_task(fetch(url, len(pages)))] = url
+
+                if not in_flight:
+                    continue
+
+                # The first page gets all the time it needs.
+                done, _ = await asyncio.wait(
+                    in_flight,
+                    timeout=time_left() if pages else None,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+
+                if not done:
+                    stopped_early = True
+                    return
+
+                # Several can finish together: analyse them in the order they
+                # were found, so the page list does not depend on timing.
+                for task in sorted(done, key=lambda t: discovery_order[in_flight[t]]):
+                    del in_flight[task]
+                    pages_before = len(pages)
+                    analyse(*task.result())
+
+                    # Send each finished page at once, so the web page can
+                    # show it while slower pages are still loading.
+                    if len(pages) > pages_before:
+                        await report({
+                            "stage": "page_done",
+                            "page": {k: v for k, v in pages[-1].items() if k != "_order"},
+                            "pages_crawled": len(pages),
+                            "max_pages": max_pages,
+                        })
+
+        # ---- 1. Base: the first pages, nothing else competing -------------
+        await crawl_until(min(base_pages, max_pages))
+
+        # ---- 2. More pages AND link checks, at the same time --------------
+        page_limit_reached = False
+        workers = [asyncio.create_task(link_worker()) for _ in range(LINK_CHECK_CONCURRENCY)]
+        progress = asyncio.create_task(report_link_progress())
+
+        try:
+            if not time_is_up():
+                await crawl_until(max_pages)
+
+            # Fetches still running are not needed (enough pages) or too late.
+            for task in in_flight:
+                task.cancel()
+
+            await asyncio.gather(*in_flight, return_exceptions=True)
+
+            # More pages were waiting when the page limit was reached.
+            page_limit_reached = len(pages) >= max_pages and bool(queue)
+
+            # Pages finish in any order; report them in the order they were found.
+            pages.sort(key=lambda page: page.pop("_order"))
+
+            # The page results are final now; only links may be left to check.
+            await report({
+                "stage": "pages_done",
+                "pages": pages,
+                "pages_crawled": len(pages),
+                "max_pages": max_pages,
+            })
+
+            try:
+                await asyncio.wait_for(link_queue.join(), timeout=time_left())
+            except asyncio.TimeoutError:
                 stopped_early = True
-                break
 
-            while queue and len(in_flight) < min(PAGE_FETCH_CONCURRENCY, max_pages - len(pages)):
-                url = queue.popleft()
+        finally:
+            progress.cancel()
 
-                # May have become known as a canonical URL after it was queued.
-                if url not in crawled_urls:
-                    in_flight[asyncio.create_task(fetch(url, len(pages)))] = url
+            for worker in workers:
+                worker.cancel()
 
-            if not in_flight:
-                continue
-
-            # The first page gets all the time it needs.
-            done, _ = await asyncio.wait(
-                in_flight,
-                timeout=time_left() if pages else None,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-
-            if not done:
-                stopped_early = True
-                break
-
-            # Several can finish together: analyse them in the order they
-            # were found, so the page list does not depend on timing.
-            for task in sorted(done, key=lambda t: discovery_order[in_flight[t]]):
-                del in_flight[task]
-                pages_before = len(pages)
-                analyse(*task.result())
-
-                # Send each finished page at once, so the web page can show
-                # it while slower pages are still loading.
-                if len(pages) > pages_before:
-                    await report({
-                        "stage": "page_done",
-                        "page": {k: v for k, v in pages[-1].items() if k != "_order"},
-                        "pages_crawled": len(pages),
-                        "max_pages": max_pages,
-                    })
-
-        # Fetches still running are not needed (enough pages) or too late.
-        for task in in_flight:
-            task.cancel()
-
-        await asyncio.gather(*in_flight, return_exceptions=True)
-
-        # Pages finish in any order; report them in the order they were found.
-        pages.sort(key=lambda page: page.pop("_order"))
-
-        # The page results are final now; only links are left to check.
-        # Send them at once so the web page can show them without waiting
-        # for the link checks (on python.org the pages were ready in
-        # seconds, then ~3,600 download links took the rest of the minute).
-        await report({
-            "stage": "pages_done",
-            "pages": pages,
-            "pages_crawled": len(pages),
-            "max_pages": max_pages,
-        })
-
-        # ---- Phase 2: check every link on the audited pages ---------------
-        semaphore = asyncio.Semaphore(LINK_CHECK_CONCURRENCY)
-
-        all_links = [link for links in links_by_page.values() for link in links]
-        # Page links first: they matter more than file downloads.
-        ordered = list(dict.fromkeys(
-            [link for link in all_links if not looks_like_file(link)]
-            + [link for link in all_links if looks_like_file(link)]
-        ))
-
-        to_check = [link for link in ordered if link not in link_cache]
-
-        if to_check:
-            await report({"stage": "checking_links", "links": len(to_check)})
-            await fill_link_cache(to_check, client, link_cache, semaphore, deadline)
+            await asyncio.gather(progress, *workers, return_exceptions=True)
 
         # Links that timed out get one more try with the time that is left:
         # one slow answer should not mark a working link as unchecked.
         timed_out = [
-            link for link in ordered
+            link for link in links_to_check
             if link in link_cache
             and (link_cache[link]["error"] or "").startswith(TIMEOUT_REASON_PREFIX)
         ]
@@ -356,7 +411,10 @@ async def crawl_website(
             for link in timed_out:
                 link_cache.pop(link)
 
-            await fill_link_cache(timed_out, client, link_cache, semaphore, deadline)
+            await fill_link_cache(
+                timed_out, client, link_cache,
+                asyncio.Semaphore(LINK_CHECK_CONCURRENCY), deadline,
+            )
 
     all_broken_links = []
     all_unverified = []
@@ -375,6 +433,7 @@ async def crawl_website(
         "pages_crawled": len(pages),
         "max_pages": max_pages,
         "stopped_early": stopped_early,
+        "page_limit_reached": page_limit_reached,
         "time_budget_seconds": time_budget,
         "pages": pages,
         "broken_links": all_broken_links,
