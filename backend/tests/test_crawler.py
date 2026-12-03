@@ -30,6 +30,26 @@ def test_redirect_to_known_page_is_not_crawled_twice(monkeypatch):
     assert sorted(page_urls(result)) == [BASE + "/", BASE + "/about"]
 
 
+def test_http_and_https_copies_of_a_page_are_audited_once(monkeypatch):
+    # Regression: on quotes.toscrape.com, /author/x redirects to
+    # http://.../author/x/, whose links then point to http:// pages.
+    # The http:// copies of "/" and "/login" were audited a second time.
+    http_base = BASE.replace("https://", "http://")
+    nav = '<a href="/">Home</a><a href="/login">Login</a>'
+    site = FakeSite({
+        "/": ("html", html_page(
+            "Acme Widgets - Smart Home Products for Everyone",
+            '<h1>Home</h1>' + nav + '<a href="/author/ada">Ada</a>')),
+        "/login": ("html", html_page("Log in to your Acme Widgets account", "<h1>Log in</h1>" + nav)),
+        "/author/ada": ("redirect", http_base + "/author/ada/"),
+        "/author/ada/": ("html", html_page("Ada Lovelace - Acme Widgets authors", "<h1>Ada</h1>" + nav)),
+    })
+
+    result = crawl(monkeypatch, site)
+
+    assert page_urls(result) == [BASE + "/", BASE + "/login", http_base + "/author/ada/"]
+
+
 def test_broken_links_and_files_are_not_crawled_as_pages(monkeypatch):
     # Regression (bug #8): broken links and the PDF were queued as pages.
     # Each used a slot of the max_pages budget and was reported twice

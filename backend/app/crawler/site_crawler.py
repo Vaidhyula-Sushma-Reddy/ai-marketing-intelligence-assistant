@@ -72,6 +72,16 @@ def canonical_key(page_url, canonical_href):
     return canonical
 
 
+def page_id(url):
+    """
+    The identity of a page: its URL without http:/https:. Some sites link to
+    http:// pages or redirect https:// to http:// (quotes.toscrape.com does),
+    so the same page turned up twice, once per scheme.
+    """
+
+    return urlparse(url)._replace(scheme="").geturl()
+
+
 async def crawl_website(
     start_url: str,
     max_pages: int = 100,
@@ -113,10 +123,11 @@ async def crawl_website(
 
     queue = deque([start_url])
     # Every URL ever put in the queue, so nothing is queued twice.
-    queued = {start_url}
+    queued = {page_id(start_url)}
     # Position of each URL in the order it was found (for stable results).
     discovery_order = {start_url: 0}
     # URLs not to fetch again: final URLs and canonical URLs of audited pages.
+    # These sets and dicts hold page_id()s, so http:// and https:// match.
     crawled_urls = set()
     # Audited pages by final URL and by canonical URL (see canonical_key).
     page_by_url = {}
@@ -196,8 +207,8 @@ async def crawl_website(
 
             # A redirect can land on a page we already analysed
             # (e.g. /old -> /about): count it once, at the earlier position.
-            if page_url in page_by_url:
-                existing = page_by_url[page_url]
+            if page_id(page_url) in page_by_url:
+                existing = page_by_url[page_id(page_url)]
                 existing["_order"] = min(existing["_order"], order)
                 return
 
@@ -206,7 +217,7 @@ async def crawl_website(
             # Same content under another URL (/x and /intl/x with one
             # canonical): keep the one found first, list the other as skipped.
             key = canonical_key(page_url, indexability["canonical_url"])
-            existing = page_by_key.get(key)
+            existing = page_by_key.get(page_id(key))
 
             if existing is not None and existing["_order"] < order:
                 duplicates_skipped.append({"url": page_url, "canonical_url": key})
@@ -238,28 +249,28 @@ async def crawl_website(
                 duplicates_skipped.append({"url": existing["url"], "canonical_url": key})
                 pages[pages.index(existing)] = page
                 links_by_page.pop(existing["url"], None)
-                del page_by_url[existing["url"]]
+                del page_by_url[page_id(existing["url"])]
             else:
                 pages.append(page)
 
-            page_by_url[page_url] = page
-            page_by_key[key] = page
+            page_by_url[page_id(page_url)] = page
+            page_by_key[page_id(key)] = page
             links_by_page[page_url] = internal_links
             enqueue_links_to_check(internal_links)
 
             # Don't fetch these again if a link points to them.
-            crawled_urls.update({page_url, key})
+            crawled_urls.update({page_id(page_url), page_id(key)})
 
             # Queue this page's page links (not file downloads), in page
             # order, so navigation is crawled first.
             for link in internal_links:
-                if looks_like_file(link) or link in queued or link in crawled_urls:
+                if looks_like_file(link) or page_id(link) in queued or page_id(link) in crawled_urls:
                     continue
 
                 if site_key(urlparse(link).hostname) != start_site:
                     continue
 
-                queued.add(link)
+                queued.add(page_id(link))
                 discovery_order[link] = len(discovery_order)
                 queue.append(link)
 
@@ -318,7 +329,7 @@ async def crawl_website(
                     url = queue.popleft()
 
                     # May have become known as a canonical URL after it was queued.
-                    if url not in crawled_urls:
+                    if page_id(url) not in crawled_urls:
                         in_flight[asyncio.create_task(fetch(url, len(pages)))] = url
 
                 if not in_flight:
