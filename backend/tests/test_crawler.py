@@ -236,3 +236,30 @@ def test_crawler_reports_progress_before_each_page(monkeypatch):
     asyncio.run(crawl_website(BASE + "/", on_progress=collect))
 
     assert [(e["url"], e["pages_done"]) for e in events] == [(BASE + "/", 0), (BASE + "/about", 1)]
+
+
+def test_file_downloads_do_not_block_crawling_pages(monkeypatch):
+    # Seen on python.org: /downloads/source/ links to thousands of .tgz files.
+    # Checking them first used the time budget, so only 13 pages were audited
+    # and 2,936 links were left unchecked.
+    monkeypatch.setattr(site_crawler, "PAGE_LINK_CHECK_MIN_SECONDS", 0.1)
+    files = "".join(f'<a href="/ftp/Python-3.{i}.tgz">f</a>' for i in range(30))
+    routes = {
+        "/": ("html", html_page("Acme Widgets - Smart Home Products for Everyone",
+                                "<h1>Home</h1>" + files + '<a href="/a">a</a><a href="/b">b</a>')),
+        "/a": ("html", html_page("Acme Widgets page A about smart home sensors", "<h1>A</h1>")),
+        "/b": ("html", html_page("Acme Widgets page B about smart home plugs", "<h1>B</h1>")),
+    }
+    for i in range(30):
+        routes[f"/ftp/Python-3.{i}.tgz"] = ("slow_file", 0.5)
+    site = FakeSite(routes)
+    monkeypatch.setattr(site_crawler, "make_client", lambda timeout: site.client())
+
+    # 30 slow files ahead of /a and /b in the page: before the fix the
+    # homepage's 1-second share ran out on files and /a, /b were never crawled.
+    result = asyncio.run(crawl_website(BASE + "/", time_budget=4))
+
+    assert page_urls(result) == [BASE + "/", BASE + "/a", BASE + "/b"]
+    # The files are still checked, after the crawl, with the time left.
+    assert result["unverified_links"] == []
+    assert sum(path.endswith(".tgz") for path in site.fetched_paths()) == 30

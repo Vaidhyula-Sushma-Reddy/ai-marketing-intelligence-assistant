@@ -5,7 +5,12 @@ from collections import deque
 from urllib.parse import urljoin, urlparse
 
 from backend.app.crawler.fetcher import fetch_page, make_client
-from backend.app.analyzers.link_analyzer import clean_url, extract_internal_links, site_key
+from backend.app.analyzers.link_analyzer import (
+    clean_url,
+    extract_internal_links,
+    looks_like_file,
+    site_key,
+)
 from backend.app.analyzers.metadata_analyzer import analyze_metadata
 from backend.app.analyzers.heading_analyzer import analyze_headings
 from backend.app.analyzers.image_analyzer import analyze_images
@@ -112,6 +117,10 @@ async def crawl_website(
     all_unverified = []
     all_errors = []
     duplicates_skipped = []
+    # File links (downloads) per page, checked after the crawl: they can
+    # never be crawled, so they must not hold up finding the next pages.
+    # python.org/downloads/source/ alone links to thousands of .tgz files.
+    deferred_file_links = {}
 
     # Shared cache: each link is requested only once per audit.
     link_cache = {}
@@ -186,9 +195,16 @@ async def crawl_website(
                     page_url
                 )
 
-                # Check links using the shared client and cache.
+                page_links = [link for link in internal_links if not looks_like_file(link)]
+                file_links = [link for link in internal_links if looks_like_file(link)]
+
+                if file_links:
+                    deferred_file_links.setdefault(page_url, []).extend(file_links)
+
+                # Check page links now (they decide what to crawl next),
+                # using the shared client and cache.
                 link_result = await check_internal_links(
-                    internal_links,
+                    page_links,
                     page_url,
                     client=client,
                     cache=link_cache,
@@ -287,6 +303,10 @@ async def crawl_website(
                 if link["reason"].startswith(TIMEOUT_REASON_PREFIX):
                     # Forget the cached timeout so the link is requested again.
                     link_cache.pop(link["url"], None)
+
+        # File links held back during the crawl are checked here too.
+        for source_page, links in deferred_file_links.items():
+            retry.setdefault(source_page, []).extend(links)
 
         if retry:
             await report({

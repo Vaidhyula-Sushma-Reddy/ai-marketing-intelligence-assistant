@@ -303,7 +303,7 @@ document.addEventListener("DOMContentLoaded", () => {
             total = event.max_pages;
             text = `Auditing page ${done + 1} of up to ${total}: ${escapeHtml(event.url)}`;
         } else if (event.stage === "rechecking_links") {
-            text = `Re-checking ${escapeHtml(event.links)} links that did not answer the first time...`;
+            text = `Checking ${escapeHtml(event.links)} remaining links (file downloads, and links that needed more time)...`;
         } else if (event.stage === "scoring") {
             text = "Calculating the SEO score...";
         } else if (event.stage === "writing_actions") {

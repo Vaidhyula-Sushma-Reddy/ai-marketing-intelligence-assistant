@@ -65,3 +65,22 @@ def test_links_keep_page_order_so_navigation_is_crawled_first():
         "https://example.com/features",
         "https://example.com/about",
     ]
+
+
+import pytest
+
+from backend.app.analyzers.link_analyzer import looks_like_file
+
+
+@pytest.mark.parametrize("url, is_file", [
+    ("https://www.python.org/ftp/python/3.5.6/Python-3.5.6.tgz", True),
+    ("https://example.com/guide.PDF", True),
+    ("https://example.com/setup.exe", True),
+    ("https://www.python.org/downloads/", False),
+    ("https://example.com/pricing", False),
+    ("https://example.com/about.html", False),
+    ("https://example.com/index.php?id=3", False),
+    ("https://example.com/releases/python-3.12", False),   # a version, not a file
+])
+def test_file_links_are_recognised(url, is_file):
+    assert looks_like_file(url) is is_file

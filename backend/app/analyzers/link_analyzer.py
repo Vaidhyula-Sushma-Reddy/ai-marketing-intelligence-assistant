@@ -7,6 +7,32 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlparse
 TRACKING_PARAMS = {"gclid", "fbclid", "msclkid", "dclid", "mc_cid", "mc_eid", "_ga", "_gl"}
 
 
+# Extensions that are web pages. Anything else after a dot in the last path
+# segment (.tgz, .zip, .pdf, .exe, .png ...) is treated as a file download.
+PAGE_EXTENSIONS = {"html", "htm", "xhtml", "shtml", "php", "asp", "aspx", "jsp", "cfm"}
+
+
+def looks_like_file(url: str) -> bool:
+    """
+    True for links to downloads such as /ftp/Python-3.5.6.tgz or /guide.pdf.
+    /downloads/ and /python-3.12 count as pages (no extension, or one that
+    starts with a digit, like a version number).
+    """
+
+    last_segment = urlparse(url).path.rsplit("/", 1)[-1]
+
+    if "." not in last_segment:
+        return False
+
+    extension = last_segment.rsplit(".", 1)[-1].lower()
+
+    return (
+        extension[:1].isalpha()
+        and len(extension) <= 5
+        and extension not in PAGE_EXTENSIONS
+    )
+
+
 def is_tracking_param(name: str) -> bool:
     name = name.lower()
     return name.startswith("utm_") or name in TRACKING_PARAMS

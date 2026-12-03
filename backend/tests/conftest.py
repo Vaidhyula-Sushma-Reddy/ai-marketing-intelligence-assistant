@@ -39,6 +39,7 @@ class FakeSite:
       ("file", content_type)       -> 200 with a non-HTML content type
       ("slow", seconds)            -> 200 HTML page, after a delay
       ("slow_once", seconds)       -> like "slow" the first time, then fast
+      ("slow_file", seconds)       -> a file download (not HTML), after a delay
     Every request is recorded in .requests so tests can inspect them.
     """
 
@@ -68,6 +69,11 @@ class FakeSite:
                 kind, value = "html", "ok now"
             else:
                 kind = "slow"
+        if kind == "slow_file":
+            async def file_later():
+                await asyncio.sleep(value)
+                return httpx.Response(200, content=b"data", headers={"content-type": "application/gzip"})
+            return file_later()
         if kind == "slow":
             async def respond_later():
                 await asyncio.sleep(value)
