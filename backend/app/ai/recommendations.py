@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -20,6 +21,11 @@ GEMINI_STATUS_HINTS = {
     500: " (Gemini server error: try again)",
     503: " (Gemini is overloaded: try again)",
 }
+
+# "Overloaded" and server errors are usually over in seconds: try once more
+# before falling back to the rule-based list.
+GEMINI_RETRY_STATUSES = {500, 503}
+GEMINI_RETRY_SECONDS = 2.0
 
 GEMINI_URL = (
     "https://generativelanguage.googleapis.com/v1beta/"
@@ -155,14 +161,22 @@ async def generate_recommendations(findings):
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.post(
-                GEMINI_URL,
-                headers={"x-goog-api-key": api_key},
-                json={
-                    "contents": [{"parts": [{"text": build_prompt(findings)}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                },
-            )
+            request = {
+                "contents": [{"parts": [{"text": build_prompt(findings)}]}],
+                "generationConfig": {"responseMimeType": "application/json"},
+            }
+
+            for attempt in (1, 2):
+                response = await client.post(
+                    GEMINI_URL, headers={"x-goog-api-key": api_key}, json=request
+                )
+
+                if attempt == 1 and response.status_code in GEMINI_RETRY_STATUSES:
+                    logger.info("Gemini returned HTTP %s, retrying once", response.status_code)
+                    await asyncio.sleep(GEMINI_RETRY_SECONDS)
+                    continue
+
+                break
 
             response.raise_for_status()
 

@@ -124,3 +124,42 @@ def test_gemini_error_status_is_shown_in_the_fallback_reason(monkeypatch):
     assert result["fallback_reason"].startswith("Gemini returned HTTP 429")
     assert "quota" in result["fallback_reason"]
     assert result["recommendations"][0]["finding_id"] == "meta_missing"
+
+
+def gemini_answers(monkeypatch, statuses):
+    """Fake Gemini: answer with these statuses in turn (200 = valid actions)."""
+    import httpx
+    from backend.app.ai import recommendations
+
+    answers = iter(statuses)
+    actions = json.dumps([{"finding_id": "meta_missing", "action": "Write a meta description."}])
+
+    def answer(request):
+        status = next(answers)
+        if status == 200:
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": actions}]}}]})
+        return httpx.Response(status, json={"error": {"status": "UNAVAILABLE"}})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(recommendations.httpx, "AsyncClient",
+                        lambda **options: real_client(transport=httpx.MockTransport(answer), **options))
+    monkeypatch.setattr(recommendations, "GEMINI_RETRY_SECONDS", 0)
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    findings = build_findings([make_page("https://s.com/a", meta="MISSING")], [])
+    return asyncio.run(generate_recommendations(findings))
+
+
+def test_gemini_overloaded_once_is_retried(monkeypatch):
+    # Seen on quotes.toscrape.com: Gemini said 503 "high demand", and the
+    # audit fell back to the rule-based list although a retry would work.
+    result = gemini_answers(monkeypatch, [503, 200])
+
+    assert result["source"] == "gemini"
+    assert result["recommendations"][0]["finding_id"] == "meta_missing"
+
+
+def test_gemini_overloaded_twice_falls_back(monkeypatch):
+    result = gemini_answers(monkeypatch, [503, 503])
+
+    assert result["source"] == "rule_based"
+    assert result["fallback_reason"].startswith("Gemini returned HTTP 503")
