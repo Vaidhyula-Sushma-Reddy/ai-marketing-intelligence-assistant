@@ -501,3 +501,40 @@ missing API key or Gemini being overloaded.
 A green note above the score means the audit covers part of the site: the 100-page limit or the
 time limit was reached. Links that could not be checked in time are listed under "Links that could
 not be checked".
+
+
+
+## AI Recommendations and API Usage
+
+The application uses the **Google Gemini API** to generate AI-based SEO improvement suggestions.
+
+### How AI Suggestions Work
+- After crawling the website, the application analyzes each page separately.
+- It generates page-specific recommendations based on the SEO issues found on that page.
+- Suggestions are displayed as actionable items under the corresponding page.
+- Each action explains what needs to be improved, helping users understand how to fix SEO issues.
+- The AI recommendations are based on the crawler's findings. The SEO metrics and overall score are calculated by the application itself, not by Gemini.
+
+### Gemini API Usage and Free-Tier Limits
+
+The deployed application on Render uses a Gemini API key configured through environment variables.
+
+- Gemini's free-tier usage has request and quota limits.
+- If the free-tier quota is exhausted, AI recommendations may temporarily stop generating.
+- In that situation, users can configure their own Gemini API key in the environment variables and run the application again.
+- If the deployed API quota is unavailable, users can also run the project locally with their own API key to generate recommendations.
+
+**Note:** SEO crawling, metric analysis and score calculation are separate from Gemini. Therefore, the audit results can still be generated even when AI recommendations are unavailable. The AI-generated suggestions are an additional feature to help users decide what actions to take.
+## Troubleshooting and Known Limitations
+
+1. **Gemini API quota exceeded:** If the free-tier API limit is reached, AI-generated suggestions may not be available temporarily. Configure your own valid Gemini API key to continue using AI recommendations.
+
+2. **Website not accessible:** Some websites may block automated requests or require authentication. The crawler may not be able to audit those pages.
+
+3. **Crawl timeout:** Large websites may take longer to crawl. The application uses page and time limits to prevent very long audits.
+
+4. **JavaScript-rendered content:** The crawler reads the HTML returned by the website. Content loaded dynamically using JavaScript may not be detected.
+
+5. **Redirects and temporary errors:** Timeouts, HTTP 429 responses and redirect loops are handled separately from confirmed broken links.
+
+6. **AI recommendation availability:** SEO scores and metric results are calculated independently. If Gemini is unavailable, the audit results can still be displayed, subject to the application's fallback behaviour.
